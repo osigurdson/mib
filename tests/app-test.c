@@ -1257,10 +1257,34 @@ static void cursor_beacon(void)
 	app_close(&app);
 }
 
+/* Reopening scrolled past the page's heading names the page in a toast; a page switch,
+ * a heading on screen or a key first doesn't. */
+static void title_toast(void)
+{
+	struct app app;
+	assert(app_open(&app));
+	type(&app, "i# Groceries\nmilk\neggs");
+	app_input(&app, KEY_ESCAPE, "");
+	static uint32_t pixels[320 * 200];
+	app.beacon = app.peek = true;
+	assert(app_paint(&app, pixels, 320, 200, 320));
+	assert(!app.toast[0] && !app.peek);
+	app.editor.top = editor_line_at(&app.editor, 1);
+	app.beacon = app.peek = true;
+	assert(app_paint(&app, pixels, 320, 200, 320));
+	assert(!strcmp(app.toast, "Loaded Groceries\xe2\x80\xa6"));
+	app.toast[0] = 0;
+	app.beacon = app.peek = true;
+	app_input(&app, KEY_TEXT, "l");
+	assert(app_paint(&app, pixels, 320, 200, 320) && !app.toast[0]);
+	app_close(&app);
+}
+
 int main(void)
 {
 	link_hover();
 	cursor_beacon();
+	title_toast();
 	gutter_layout();
 	number_options();
 	theme_layout();

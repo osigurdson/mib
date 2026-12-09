@@ -131,6 +131,23 @@ bool render_label(struct app *app, uint32_t *pixels, int width, int height,
 	return true;
 }
 
+void render_fit_text(const char *text, int columns, char *out, size_t size)
+{
+	size_t length = strlen(text), offset = 0;
+	int count = 0;
+	while (offset < length && count < columns) {
+		editor_codepoint(text, length, &offset);
+		++count;
+	}
+	if (offset < length && columns > 1) { /* make room for the ellipsis */
+		offset = 0;
+		for (int i = 0; i < columns - 1; ++i)
+			editor_codepoint(text, length, &offset);
+		snprintf(out, size, "%.*s\xe2\x80\xa6", (int)offset, text);
+	} else {
+		snprintf(out, size, "%.*s", (int)offset, text);
+	}
+}
 static void title_bar(struct app *app, uint32_t *pixels, int width, int height,
 		      int stride)
 {
@@ -896,6 +913,24 @@ static bool paint(struct app *app, uint32_t *pixels, int width, int height,
 	if (app->beacon) {
 		app->beacon = false;
 		app->beacon_at = session_now() | 1;
+		/* On reopening, a view scrolled past the page's heading names the page. */
+		if (app->peek && !app->help) {
+			char heading[256], title[256];
+			if (app_page_heading(app, app->current, heading,
+					     sizeof(heading)) < ed->top) {
+				render_fit_text(heading, 60, title,
+						sizeof(title));
+				char toast[sizeof(title) + 16];
+				/* A cut title already ends in an ellipsis. */
+				size_t n = strlen(title);
+				bool cut = n >= 3 && !strcmp(title + n - 3,
+							     "\xe2\x80\xa6");
+				snprintf(toast, sizeof(toast), "Loaded %s%s",
+					 title, cut ? "" : "\xe2\x80\xa6");
+				app_toast(app, toast);
+			}
+		}
+		app->peek = false;
 	}
 	if (app->beacon_at && !reading) {
 		uint64_t now = session_now(), hold = 300,

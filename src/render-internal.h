@@ -22,6 +22,8 @@ void render_rounded_box(uint32_t *pixels, int width, int height, int stride,
 bool render_label(struct app *app, uint32_t *pixels, int width, int height,
 		  int stride, const char *text, int x, int baseline, int cell,
 		  uint32_t color);
+/* TEXT cut to COLUMNS characters, ending in an ellipsis when it had more. */
+void render_fit_text(const char *text, int columns, char *out, size_t size);
 /* The editor's font size for the app's zoom and scale. */
 unsigned render_font_size(const struct app *app);
 /* The page list overlay between rows top and bottom; see navigator.c. */

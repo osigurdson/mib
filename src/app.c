@@ -62,7 +62,7 @@ void app_input(struct app *app, enum editor_key key, const char *text)
      * block; the mouse finds them again when it moves. */
 	if (app->beacon_at || app->hover_end || app->code_hover)
 		app->dirty = true;
-	app->beacon = false;
+	app->beacon = app->peek = false;
 	app->beacon_at = 0;
 	app->hover_start = app->hover_end = 0;
 	app->hover_open = false;

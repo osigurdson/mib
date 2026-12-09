@@ -34,8 +34,9 @@ int app_main(int argc, char **argv)
 		app_close(&app);
 		return EXIT_FAILURE;
 	}
-	app.beacon =
-		true; /* show where the cursor is once the window appears */
+	/* Once the window appears, show where the cursor is and, scrolled past the heading,
+	 * which page this is. */
+	app.beacon = app.peek = true;
 	int status = platform_run(&app);
 	app_close(&app);
 	return status;

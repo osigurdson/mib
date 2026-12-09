@@ -9,23 +9,6 @@
 enum { NAVIGATOR_COLUMNS = 48 };
 
 /* The first columns cells of text, ending with an ellipsis if it is cut. */
-static void fit_text(const char *text, int columns, char *out, size_t size)
-{
-	size_t length = strlen(text), offset = 0;
-	int count = 0;
-	while (offset < length && count < columns) {
-		editor_codepoint(text, length, &offset);
-		++count;
-	}
-	if (offset < length && columns > 1) { /* make room for the ellipsis */
-		offset = 0;
-		for (int i = 0; i < columns - 1; ++i)
-			editor_codepoint(text, length, &offset);
-		snprintf(out, size, "%.*s\xe2\x80\xa6", (int)offset, text);
-	} else {
-		snprintf(out, size, "%.*s", (int)offset, text);
-	}
-}
 /* The page list: a menu listing the nine pages top to bottom, each row its
  * number and the page's first H1 (or a dash). The selected row uses the
  * selected menu colors and the page that is showing has a dot at the end of its
@@ -70,8 +53,8 @@ bool navigator_draw(struct app *app, const struct palette *theme,
 		char heading[256], title[256],
 			number[2] = { (char)('1' + page), 0 };
 		app_page_heading(app, page, heading, sizeof(heading));
-		fit_text(heading[0] ? heading : "\xe2\x80\x94", title_columns,
-			 title, sizeof(title));
+		render_fit_text(heading[0] ? heading : "\xe2\x80\x94",
+				title_columns, title, sizeof(title));
 		if (!render_label(app, pixels, width, height, stride, number,
 				  x0 + cell, baseline, cell, dim) ||
 		    !render_label(app, pixels, width, height, stride, title,

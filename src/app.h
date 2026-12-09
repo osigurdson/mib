@@ -62,7 +62,7 @@ struct app {
 	enum app_title_action title_hover, title_pressed;
 	uint64_t work_at, redraw_at;
 	/* A short status bar notice from app_toast, shown until toast_until (session_now ms). */
-	char toast[64];
+	char toast[256];
 	uint64_t toast_until;
 	void (*service)(struct app *, unsigned, void *);
 	void *service_data;
@@ -116,6 +116,9 @@ struct app {
 	 * find: beacon starts it at the next paint, which sets beacon_at (session_now ms). */
 	bool beacon;
 	uint64_t beacon_at;
+	/* On reopening, a page scrolled past its heading shows the heading as a toast: peek
+	 * asks for it with the beacon at the next paint. */
+	bool peek;
 	int map_x, map_y, map_width, map_height;
 };
 size_t app_view_next(struct app *app, size_t start);
@@ -146,9 +149,10 @@ void app_pointer_release(struct app *app);
 int app_image_corner(const struct app *app, int x, int y);
 /* Show page index (0 for page 1). Returns false, with a message, for explicit files. */
 bool app_page_switch(struct app *app, unsigned index);
-/* The page's first H1 heading text, or "" when it has none. */
-void app_page_heading(struct app *app, unsigned index, char *heading,
-		      size_t size);
+/* The page's first H1 heading text, or "" when it has none. Returns the offset where the
+ * heading's line starts, or SIZE_MAX. */
+size_t app_page_heading(struct app *app, unsigned index, char *heading,
+			size_t size);
 /* The first other page with unsaved changes (1 to 9), or 0. */
 unsigned app_page_modified(const struct app *app);
 /* Save every other page with unsaved changes, as :wa does after saving the shown one.

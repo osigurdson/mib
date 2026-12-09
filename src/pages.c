@@ -86,6 +86,7 @@ static void reset_view(struct app *app)
 {
 	struct editor *ed = &app->editor;
 	app->beacon = true; /* show where the cursor is */
+	app->peek = false; /* the page was just picked, so its title is known */
 	app->hover_start = app->hover_end = 0;
 	app->hover_open = false;
 	app->code_hover = app->code_button_hover = app->code_copied = false;
@@ -200,12 +201,12 @@ bool app_page_switch(struct app *app, unsigned index)
 	media_tick(app);
 	return true;
 }
-void app_page_heading(struct app *app, unsigned index, char *heading,
-		      size_t size)
+size_t app_page_heading(struct app *app, unsigned index, char *heading,
+			size_t size)
 {
 	heading[0] = 0;
 	if (index >= PAGE_COUNT || !size)
-		return;
+		return SIZE_MAX;
 	const char *text;
 	size_t length;
 	if (index == app->current) {
@@ -213,7 +214,7 @@ void app_page_heading(struct app *app, unsigned index, char *heading,
 		length = app->editor.length;
 	} else {
 		if (!app->root || !load(app, index))
-			return;
+			return SIZE_MAX;
 		text = app->pages[index].text;
 		length = app->pages[index].length;
 	}
@@ -261,10 +262,11 @@ void app_page_heading(struct app *app, unsigned index, char *heading,
 				--n; /* Don't cut a UTF-8 sequence. */
 			memcpy(heading, text + from, n);
 			heading[n] = 0;
-			return;
+			return start;
 		}
 		start = end + 1;
 	}
+	return SIZE_MAX;
 }
 unsigned app_page_modified(const struct app *app)
 {
