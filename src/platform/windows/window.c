@@ -12,6 +12,8 @@ struct windows_window {
 	struct app *app;
 	HWND handle;
 	UINT dpi;
+	uint32_t *pixels;
+	size_t pixel_bytes;
 	wchar_t high_surrogate;
 	unsigned high_repeat;
 	bool dragging;
@@ -33,6 +35,13 @@ static void update_geometry(struct windows_window *window)
 	window->app->width = MulDiv(client.right, 96, (int)window->dpi);
 	window->app->height = MulDiv(client.bottom, 96, (int)window->dpi);
 	window->app->dirty = true;
+}
+
+static void release_pixels(struct windows_window *window)
+{
+	platform_release(window->pixels, window->pixel_bytes);
+	window->pixels = NULL;
+	window->pixel_bytes = 0;
 }
 
 static void changed(struct windows_window *window)
@@ -154,9 +163,14 @@ static bool paint_window(struct windows_window *window, HDC dc)
 	if (width > INT_MAX / 4 / height)
 		return false;
 	size_t bytes = (size_t)width * (size_t)height * 4;
-	uint32_t *pixels = platform_allocate_zeroed(bytes);
-	if (!pixels)
-		return false;
+	if (window->pixel_bytes != bytes) {
+		release_pixels(window);
+		window->pixels = platform_allocate_zeroed(bytes);
+		if (!window->pixels)
+			return false;
+		window->pixel_bytes = bytes;
+	}
+	uint32_t *pixels = window->pixels;
 	bool ok = app_paint(window->app, pixels, width, height, width);
 	if (ok) {
 		BITMAPINFO info = { 0 };
@@ -174,7 +188,6 @@ static bool paint_window(struct windows_window *window, HDC dc)
 		if (ok)
 			ok = GdiFlush() != 0;
 	}
-	platform_release(pixels, bytes);
 	if (ok)
 		window->app->dirty = false;
 	return ok;
@@ -528,6 +541,7 @@ static LRESULT CALLBACK window_proc(HWND handle, UINT message, WPARAM wparam,
 		changed(window);
 		return 0;
 	case WM_DESTROY:
+		release_pixels(window);
 		window->handle = NULL;
 		PostQuitMessage(0);
 		return 0;

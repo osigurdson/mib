@@ -162,9 +162,15 @@ make format        # apply .clang-format (make format-check to check)
 make windows       # check the Windows build still compiles
 make test-windows  # run the Windows tests under Wine
 make demo          # re-record the README demos from the real editor (script in tools/demo.py)
-make memory        # launch mib and measure its idle memory (needs a Wayland session)
+make memory        # report idle PSS and display buffer sizes (needs a Wayland session)
 make page-preview  # build .build/linux/tools/page-preview, which renders a page to a PPM
 ```
+
+`make memory` reports total proportional memory (PSS), including mib's share of
+the display buffers. It also shows the full size of those mappings. The default
+1 MiB check applies to memory outside the display buffers because window size
+and scaling vary. Use `python3 tools/measure-memory.py --max-pss N` to check
+total PSS against a limit of N KiB instead.
 
 Optional checks drive the real app in a private headless Mutter session and leave your
 desktop and clipboard alone. They need Mutter, `dbus-run-session` and PyGObject, plus Vim

@@ -74,10 +74,9 @@ is required. Wine's own process memory is not a native Windows memory benchmark.
   and rerasterize glyphs at the physical size. Paint tests exercise 96, 120,
   144, and 192 DPI (100%, 125%, 150%, 200%). These are message-path tests,
   not a claim that four physical monitors were tested.
-- Each paint allocates a temporary top-down 32-bit buffer, calls `app_paint`,
-  presents it with `StretchDIBits` at identical source/destination dimensions,
-  flushes GDI, and releases the buffer. There is no persistent full-window pixel
-  allocation and no bitmap scaling of the text. Windows handles presentation.
+- Windows reuses a top-down 32-bit pixel buffer across paints of the same size.
+  Each paint calls `app_paint`, presents the pixels with `StretchDIBits` without
+  scaling, and flushes GDI. The buffer stays allocated until its size changes or the window closes.
 - `files.c` converts UTF-8 paths to extended-length UTF-16 paths, opens binary
   streams, and rejects non-disk files/directories. Existing links/reparse points
   are resolved to their final file target when saving.

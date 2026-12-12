@@ -174,10 +174,10 @@ static void frame_limit(void)
 	assert(redraw_delay(&client, 1033) == 1);
 	assert(redraw_delay(&client, 1034) == 0);
 	assert(redraw_delay(&client, 2000) == 0);
-	client.pending_buffers = 2;
+	client.frames[0].busy = client.frames[1].busy = true;
 	assert(redraw_delay(&client, 2000) ==
 	       -1); /* wait for a buffer, not a timer */
-	client.pending_buffers = 0;
+	client.frames[0].busy = client.frames[1].busy = false;
 	app.dirty = false;
 	assert(redraw_delay(&client, 2000) == -1); /* no idle wakeups */
 	app.dirty = true;
@@ -591,7 +591,7 @@ static void pending_buffer_cleanup(void)
 	struct wl_display *display = wl_display_connect_to_fd(sockets[1]);
 	assert(peer && display);
 	unsigned destroyed = 0;
-	struct wayland_client client = { .pending_buffers = 2 };
+	struct wayland_client client = { 0 };
 	const struct wl_buffer_interface implementation = {
 		.destroy = shape_destroy
 	};
@@ -605,13 +605,26 @@ static void pending_buffer_cleanup(void)
 		wl_resource_set_implementation(resource, &implementation,
 					       &destroyed,
 					       count_buffer_destroy);
-		client.buffers[i] = (struct wl_buffer *)proxy;
+		struct frame_buffer *frame = &client.frames[i];
+		frame->buffer = (struct wl_buffer *)proxy;
+		frame->busy = true;
+		frame->width = frame->height = 1;
+		frame->pixels = mmap(NULL, 4, PROT_READ | PROT_WRITE,
+				     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		assert(frame->pixels != MAP_FAILED);
 	}
-	buffer_release(&client, client.buffers[0]);
-	assert(!client.buffers[0] && client.pending_buffers == 1);
+	buffer_release(&client, client.frames[0].buffer);
+	assert(!client.frames[0].busy && client.frames[0].buffer &&
+	       client.frames[0].pixels);
+	assert(client.frames[1].busy && client.frames[1].pixels);
+	client.frames[0].busy = true;
+	buffer_release(&client, client.frames[1].buffer);
+	assert(!client.frames[1].buffer && !client.frames[1].pixels &&
+	       !client.frames[1].busy);
+	assert(client.frames[0].busy && client.frames[0].pixels);
 	destroy_buffers(
-		&client); /* Quit before the compositor releases the other frame. */
-	assert(!client.buffers[1] && client.pending_buffers == 0);
+		&client); /* Quit with the primary frame still in use. */
+	assert(!client.frames[0].buffer && !client.frames[0].pixels);
 	destroy_buffers(&client);
 	assert(wl_display_flush(display) >= 0);
 	assert(wl_event_loop_dispatch(wl_display_get_event_loop(server), 0) >=

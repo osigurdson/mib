@@ -27,6 +27,9 @@ static void snapshot(struct windows_window *window)
 	assert(bitmap && pixels);
 	HGDIOBJ old = SelectObject(memory, bitmap);
 	assert(paint_window(window, memory));
+	uint32_t *cached = window->pixels;
+	assert(cached && paint_window(window, memory) &&
+	       window->pixels == cached);
 	const uint32_t *p = pixels;
 	bool ink = false;
 	for (int y = 0; y < rect.bottom / 2; ++y)
@@ -117,6 +120,7 @@ int main(void)
 	snapshot(&window);
 	text(handle, L":q!\r");
 	assert(!IsWindow(handle) && !app.running);
+	assert(!window.pixels && !window.pixel_bytes);
 	app_close(&app);
 	UnregisterClassW(window_class, GetModuleHandleW(NULL));
 	puts("Win32 messages, input/repeat/UTF-16, close protection, DPI rendering and save/quit "

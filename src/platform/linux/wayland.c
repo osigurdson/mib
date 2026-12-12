@@ -22,6 +22,14 @@
 #include <xkbcommon/xkbcommon-keysyms.h>
 #include <xkbcommon/xkbcommon.h>
 
+struct frame_buffer {
+	struct wl_buffer *buffer;
+	uint32_t *pixels;
+	int width, height;
+	uint32_t format;
+	bool busy;
+};
+
 struct wayland_client {
 	struct app *app;
 	struct wl_display *display;
@@ -67,8 +75,7 @@ struct wayland_client {
 	uint32_t repeat_key;
 	int repeat_rate, repeat_delay;
 	int64_t repeat_at;
-	struct wl_buffer *buffers[2];
-	unsigned pending_buffers;
+	struct frame_buffer frames[2];
 	bool configured;
 };
 
@@ -76,24 +83,31 @@ static void update_cursor(struct wayland_client *client);
 
 #include "clipboard.inc"
 
+static void destroy_frame(struct frame_buffer *frame)
+{
+	if (frame->pixels)
+		munmap(frame->pixels, (size_t)frame->width * frame->height * 4);
+	if (frame->buffer)
+		wl_buffer_destroy(frame->buffer);
+	*frame = (struct frame_buffer){ 0 };
+}
+
 static void buffer_release(void *data, struct wl_buffer *buffer)
 {
 	struct wayland_client *client = data;
-	for (unsigned i = 0; i < 2; ++i)
-		if (client->buffers[i] == buffer)
-			client->buffers[i] = NULL;
-	--client->pending_buffers;
-	wl_buffer_destroy(buffer);
+	/* Keep the primary mapping for the window's lifetime. A compositor
+	 * can hold it until we submit a replacement, so allow one temporary
+	 * buffer and retire it as soon as the compositor is done with it. */
+	if (buffer == client->frames[0].buffer)
+		client->frames[0].busy = false;
+	else
+		destroy_frame(&client->frames[1]);
 }
 
 static void destroy_buffers(struct wayland_client *client)
 {
 	for (unsigned i = 0; i < 2; ++i)
-		if (client->buffers[i]) {
-			wl_buffer_destroy(client->buffers[i]);
-			client->buffers[i] = NULL;
-		}
-	client->pending_buffers = 0;
+		destroy_frame(&client->frames[i]);
 }
 
 static const struct wl_buffer_listener buffer_listener = {
@@ -103,7 +117,7 @@ static const struct wl_buffer_listener buffer_listener = {
 static int redraw_delay(const struct wayland_client *client, uint64_t now)
 {
 	if (!client->configured || !client->app->dirty ||
-	    client->pending_buffers >= 2)
+	    (client->frames[0].busy && client->frames[1].busy))
 		return -1;
 	uint64_t deadline = client->app->redraw_at;
 	if (now >= deadline)
@@ -172,6 +186,49 @@ static bool update_surface_regions(struct wayland_client *client)
 	return true;
 }
 
+static bool create_frame(struct wayland_client *client,
+			 struct frame_buffer *frame, int width, int height,
+			 uint32_t format)
+{
+	int stride = width * 4;
+	int size = stride * height;
+	int fd = memfd_create("mib", MFD_CLOEXEC);
+	if (fd < 0) {
+		perror("memfd_create");
+		return false;
+	}
+	if (ftruncate(fd, size) < 0) {
+		perror("ftruncate");
+		close(fd);
+		return false;
+	}
+	uint32_t *pixels = mmap(NULL, (size_t)size, PROT_READ | PROT_WRITE,
+				MAP_SHARED, fd, 0);
+	if (pixels == MAP_FAILED) {
+		perror("mmap");
+		close(fd);
+		return false;
+	}
+	struct wl_shm_pool *pool = wl_shm_create_pool(client->shm, fd, size);
+	struct wl_buffer *buffer =
+		pool ? wl_shm_pool_create_buffer(pool, 0, width, height, stride,
+						 format) :
+		       NULL;
+	if (pool)
+		wl_shm_pool_destroy(pool);
+	close(fd);
+	if (!buffer) {
+		munmap(pixels, (size_t)size);
+		fprintf(stderr,
+			"Could not create a Wayland shared-memory buffer\n");
+		return false;
+	}
+	*frame = (struct frame_buffer){ buffer, pixels, width,
+					height, format, false };
+	wl_buffer_add_listener(buffer, &buffer_listener, client);
+	return true;
+}
+
 static bool draw(struct wayland_client *client)
 {
 	/* Coalesce edits, cap redraws, and bound outstanding compositor buffers. */
@@ -197,63 +254,25 @@ static bool draw(struct wayland_client *client)
 		return false;
 	}
 	int width = (int)physical_width, height = (int)physical_height;
-	int stride = width * 4;
-	int size = stride * height;
-	int fd = memfd_create("mib", MFD_CLOEXEC);
-	if (fd < 0) {
-		perror("memfd_create");
+	if (!update_surface_regions(client))
 		return false;
+	struct frame_buffer *frame =
+		&client->frames[client->frames[0].busy ? 1 : 0];
+	uint32_t format = window_buffer_format(client->app);
+	if (frame->width != width || frame->height != height ||
+	    frame->format != format) {
+		destroy_frame(frame);
+		if (!create_frame(client, frame, width, height, format))
+			return false;
 	}
-	if (ftruncate(fd, size) < 0) {
-		perror("ftruncate");
-		close(fd);
-		return false;
-	}
-	uint32_t *pixels = mmap(NULL, (size_t)size, PROT_READ | PROT_WRITE,
-				MAP_SHARED, fd, 0);
-	if (pixels == MAP_FAILED) {
-		perror("mmap");
-		close(fd);
-		return false;
-	}
-	bool painted = app_paint(client->app, pixels, width, height, width);
+	bool painted =
+		app_paint(client->app, frame->pixels, width, height, width);
 	platform_trim_heap();
 	if (!painted) {
 		fprintf(stderr, "Could not rasterize the bundled font\n");
-		munmap(pixels, (size_t)size);
-		close(fd);
 		return false;
 	}
-	struct wl_shm_pool *pool = wl_shm_create_pool(client->shm, fd, size);
-	struct wl_buffer *buffer =
-		pool ? wl_shm_pool_create_buffer(
-			       pool, 0, width, height, stride,
-			       window_buffer_format(client->app)) :
-		       NULL;
-	if (pool)
-		wl_shm_pool_destroy(pool);
-	/* The compositor keeps its own mapping; our pixels are never reused. */
-	munmap(pixels, (size_t)size);
-	close(fd);
-	if (!buffer) {
-		fprintf(stderr,
-			"Could not create a Wayland shared-memory buffer\n");
-		return false;
-	}
-	if (!update_surface_regions(client)) {
-		wl_buffer_destroy(buffer);
-		return false;
-	}
-	unsigned slot = 0;
-	while (slot < 2 && client->buffers[slot])
-		++slot;
-	if (slot == 2) {
-		wl_buffer_destroy(buffer);
-		return false;
-	}
-	client->buffers[slot] = buffer;
-	wl_buffer_add_listener(buffer, &buffer_listener, client);
-	++client->pending_buffers;
+	frame->busy = true;
 	if (client->viewport) {
 		wp_viewport_set_destination(client->viewport,
 					    client->app->width,
@@ -263,7 +282,7 @@ static bool draw(struct wayland_client *client)
 			client->surface,
 			(int32_t)(client->app->scale120 / 120));
 	}
-	wl_surface_attach(client->surface, buffer, 0, 0);
+	wl_surface_attach(client->surface, frame->buffer, 0, 0);
 	wl_surface_damage(client->surface, 0, 0, client->app->width,
 			  client->app->height);
 	wl_surface_commit(client->surface);

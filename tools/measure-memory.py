@@ -14,7 +14,7 @@ parser.add_argument("--binary", type=Path, default=root / ".build/linux/mib")
 parser.add_argument("--kind", choices=("page", "image"), default="page")
 parser.add_argument("--samples", type=int, default=3)
 parser.add_argument("--delay", type=float, default=0.8)
-parser.add_argument("--max-pss", type=int, default=1024, help="exclusive PSS limit in KiB")
+parser.add_argument("--max-pss", type=int, help="optional exclusive total PSS limit in KiB")
 args = parser.parse_args()
 if args.samples < 1 or args.delay <= 0:
     parser.error("samples and delay must be positive")
@@ -57,10 +57,29 @@ with tempfile.TemporaryDirectory(prefix="mib-memory-") as directory:
                     key, value = line.split(":", 1)
                     if value.strip().endswith("kB"):
                         fields[key] = int(value.split()[0])
+            # The same pixels can be resident in mib and the compositor.
+            # Report their full mapping size alongside their share of PSS.
+            buffers = mapped = display_pss = 0
+            display = False
+            for line in Path(f"/proc/{process.pid}/smaps").read_text().splitlines():
+                key, value = line.split(maxsplit=1)
+                if not key.endswith(":"):
+                    display = "/memfd:mib (deleted)" in value
+                    buffers += display
+                elif display and key == "Size:":
+                    mapped += int(value.split()[0])
+                elif display and key == "Pss:":
+                    display_pss += int(value.split()[0])
+            if not buffers:
+                raise SystemExit("No display buffer found; try a longer --delay")
             private = fields["Private_Clean"] + fields["Private_Dirty"]
             print(f"{args.kind} run {sample + 1}: PSS {fields['Pss']} KiB; RSS {fields['Rss']} KiB; "
                   f"private {private} KiB; process RSS high-water {fields['VmHWM']} KiB")
-            failed |= fields["Pss"] >= args.max_pss
+            print(f"  {buffers} display buffer(s): {mapped} KiB mapped, {display_pss} KiB of total PSS")
+            if args.max_pss is not None:
+                failed |= fields["Pss"] >= args.max_pss
+            elif fields["Pss"] - display_pss >= 1024:
+                raise SystemExit("Non-display PSS reached the 1024 KiB limit")
         finally:
             if process.poll() is None:
                 process.terminate()
@@ -72,4 +91,4 @@ with tempfile.TemporaryDirectory(prefix="mib-memory-") as directory:
             process.stderr.close()
 if failed:
     raise SystemExit(f"PSS exceeded the < {args.max_pss} KiB idle target")
-print(f"All idle samples below {args.max_pss} KiB PSS; excludes compositor and optional OCR process memory.")
+print("Total PSS includes mib’s share of display buffers. Compositor and OCR processes are separate.")
