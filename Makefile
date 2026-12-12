@@ -93,7 +93,10 @@ FORCE:
 
 mib: $(LINUX_BUILD_DIR)/mib
 
-$(LINUX_BUILD_DIR)/mib: src/main.c src/platform/linux/entry.c $(CORE) $(HEADERS) $(MEMORY) $(FILES) $(WINDOW) $(FONT_DATA) $(PROTOCOL_HEADERS) $(PROTOCOL_SOURCES) | $(LINUX_BUILD_DIR)
+# Only the Linux executable uses these flags. Keep unwind tables in tests and tools.
+MIB_SIZE_FLAGS ?= -flto -fno-plt -fno-asynchronous-unwind-tables -fno-unwind-tables -Wl,-z,pack-relative-relocs
+$(LINUX_BUILD_DIR)/mib: private CFLAGS += $(MIB_SIZE_FLAGS)
+$(LINUX_BUILD_DIR)/mib: Makefile src/main.c src/platform/linux/entry.c $(CORE) $(HEADERS) $(MEMORY) $(FILES) $(WINDOW) $(FONT_DATA) $(PROTOCOL_HEADERS) $(PROTOCOL_SOURCES) | $(LINUX_BUILD_DIR)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(INCLUDES) $(WAYLAND_CFLAGS) $(LDFLAGS) -o $@ src/main.c src/platform/linux/entry.c $(CORE) $(MEMORY) $(FILES) $(WINDOW) $(PROTOCOL_SOURCES) $(WAYLAND_LIBS) $(LDLIBS)
 
 run: mib

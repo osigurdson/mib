@@ -5,7 +5,7 @@
 </picture>
 </h1>
 
-A 300KiB, Vim-inspired Markdown scratchpad with inline images, for Linux (Wayland). It's a local, single-binary desktop app with no Electron or WebView dependencies. 
+A Vim-inspired Markdown scratchpad with inline images for Linux (Wayland). The stripped x86_64 binary is about 256 KiB, with no Electron or WebView dependencies.
 
 ## Nine pages, no file management
 With mib, there are no files to manage, just nine scratch pages that you switch between as needed. 
@@ -82,6 +82,11 @@ Make sure `~/.local/bin` is on your `PATH`. Run `make install` again to update; 
 and settings are kept.
 `PREFIX` (default `~/.local`) changes where it goes, and `DESTDIR` adds a staging root for
 packaging. `make clean` removes the build.
+
+The Linux executable uses size optimization, link-time optimization and packed
+relative relocations. It omits most runtime unwind tables, which can limit
+backtraces. For a toolchain without these features or for easier debugging,
+run `make -B MIB_SIZE_FLAGS=` to rebuild with the standard flags.
 
 There is also an experimental Windows build; see
 [Appendix: Windows (experimental)](#appendix-windows-experimental).
