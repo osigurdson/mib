@@ -35,6 +35,7 @@ struct app_settings {
  * while registers, search and settings stay with app.editor. */
 enum { PAGE_COUNT = 9 };
 struct page {
+	struct line_index lines;
 	char *text, *filename;
 	size_t length, capacity, cursor, top, left, anchor, desired_column;
 	size_t visual_first, visual_last;
@@ -56,6 +57,7 @@ struct app {
 	unsigned import_count;
 	char *directory, *clipboard_image;
 	uint64_t media_revision;
+	size_t media_length;
 	bool media_scanned, image_hit, ocr_retry;
 	bool maximized, context_menu, client_decorated, tiled;
 	int context_x, context_y, context_choice;

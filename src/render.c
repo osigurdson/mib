@@ -29,14 +29,17 @@ static const struct palette *colors(const struct app *app)
 
 uint32_t render_blend(uint32_t background, unsigned alpha, uint32_t foreground)
 {
-	uint32_t pixel = 0xff000000;
-	for (unsigned shift = 0; shift < 24; shift += 8) {
-		unsigned fg = (foreground >> shift) & 255;
-		unsigned bg = (background >> shift) & 255;
-		pixel |= ((fg * alpha + bg * (255 - alpha) + 127) / 255)
-			 << shift;
-	}
-	return pixel;
+	/* Blend red and blue in parallel. Each weighted sum fits in 16 bits.
+	 * For 0 <= x <= 255*255, (x + 128 + ((x + 128) >> 8)) >> 8
+	 * rounds x / 255 exactly. Mask the carry so the channels stay separate. */
+	const uint32_t rb = 0xff00ff;
+	uint32_t pair = (foreground & rb) * alpha +
+			(background & rb) * (255 - alpha) + 0x800080;
+	uint32_t green = ((foreground >> 8) & 255) * alpha +
+			 ((background >> 8) & 255) * (255 - alpha) + 128;
+	pair += (pair >> 8) & rb;
+	green += green >> 8;
+	return 0xff000000 | ((pair >> 8) & rb) | (green & 0xff00);
 }
 
 void render_rectangle(uint32_t *pixels, int width, int height, int stride,
@@ -96,11 +99,14 @@ static bool styled_glyph(struct app *app, uint32_t *pixels, int width,
 			bitmap->alpha + (size_t)row * bitmap->width;
 		for (int col = 0; col < bitmap->width; ++col) {
 			int px = x + bitmap->left + col + slant;
-			if (px < 0 || px >= width)
+			if (px < 0 || px >= width || !coverage[col])
 				continue;
 			size_t offset = (size_t)y * (size_t)stride + (size_t)px;
-			pixels[offset] = render_blend(pixels[offset],
-						      coverage[col], color);
+			pixels[offset] = coverage[col] == 255 ?
+						 color :
+						 render_blend(pixels[offset],
+							      coverage[col],
+							      color);
 		}
 	}
 	return true;
@@ -262,23 +268,11 @@ static struct md_cache *markdown_at(struct app *app, size_t position)
 	if (cache->valid && cache->revision == ed->revision &&
 	    cache->start == start)
 		return cache;
-	size_t p = 0;
-	char fence = 0;
-	if (cache->valid && cache->revision == ed->revision &&
-	    start > cache->start) {
-		p = cache->end < ed->length ? cache->end + 1 : cache->end;
-		fence = cache->fence_after;
-	}
-	while (p < start) {
-		char marker = editor_fence(ed, p);
-		if (marker)
-			fence = fence ? (fence == marker ? 0 : fence) : marker;
-		size_t end = editor_line_end(ed, p);
-		p = end < ed->length ? end + 1 : end;
-	}
 	bool table_continuation =
 		cache->valid && cache->revision == ed->revision &&
 		cache->end < ed->length && cache->end + 1 == start;
+	char fence = table_continuation ? cache->fence_after :
+					  editor_fence_before(ed, start);
 	char marker = editor_fence(ed, start);
 	cache->start = start;
 	cache->end = editor_line_end(ed, start);
@@ -827,6 +821,7 @@ static bool paint(struct app *app, uint32_t *pixels, int width, int height,
 	int top = app->title_height + padding;
 	int status_y = height - status_line - 2 * padding,
 	    rows = (status_y - top) / line_height;
+	editor_index_lines(ed, ed->cursor > ed->top ? ed->cursor : ed->top);
 	size_t lines = editor_line_count(ed);
 	int digits = 1;
 	for (size_t n = lines; n >= 10; n /= 10)
@@ -945,6 +940,8 @@ static bool paint(struct app *app, uint32_t *pixels, int width, int height,
 	}
 	size_t start = ed->top,
 	       cursor_line = editor_line_number(ed, ed->cursor);
+	/* Count from the top once. Wrapped rows share their logical line number. */
+	size_t line = numbers ? editor_line_number(ed, start) : 0;
 	int cursor_x = -1, cursor_y = -1, cursor_height = line_height,
 	    cursor_cell = cell;
 	/* The hovered code block's first row on screen, which gets the Copy button. */
@@ -967,10 +964,11 @@ static bool paint(struct app *app, uint32_t *pixels, int width, int height,
 			continue;
 		}
 		if (numbers && start == logical_start) {
+			if (start != ed->top)
+				++line;
 			/* relativenumber counts lines from the cursor, whose own line shows 0, or its
              * number when number is also set. Unlike Vim, that number stays right-aligned. */
 			char number[32];
-			size_t line = editor_line_number(ed, start);
 			bool current = line == cursor_line;
 			if (!ed->relativenumber || (current && ed->number))
 				snprintf(number, sizeof(number), "%*zu", digits,
@@ -1260,8 +1258,7 @@ static bool paint(struct app *app, uint32_t *pixels, int width, int height,
 			return false;
 	} else {
 		char position[64];
-		snprintf(position, sizeof(position), "%zu:%zu",
-			 editor_line_number(ed, ed->cursor) + 1,
+		snprintf(position, sizeof(position), "%zu:%zu", cursor_line + 1,
 			 editor_column(ed, ed->cursor) + 1);
 		int position_x = width - padding - (int)strlen(position) * cell;
 		snprintf(status, sizeof(status), "%s", mode);

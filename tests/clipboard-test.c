@@ -385,6 +385,11 @@ int main(void)
 	app.editor.cursor = 0;
 	app_input(&app, KEY_TEXT, "y");
 	app_input(&app, KEY_TEXT, "y");
+	assert(c.sources && c.sources->data == app.editor.register_text &&
+	       c.sources->data == app.editor.registers[0].text);
+	/* Drop both local references before Wayland requests the original bytes. */
+	editor_forget_registers(&app.editor, "abc");
+	assert(!app.editor.register_text && !app.editor.registers[0].text);
 	assert(wl_display_roundtrip(c.display) >= 0);
 	pump_sends(&c);
 	char result;

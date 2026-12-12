@@ -497,6 +497,18 @@ static void replace_mode(void)
 
 static void registers(void)
 {
+	/* Yanking and deleting the same lines share a single snapshot, even
+	 * when the final newline needs to be supplied by the register. */
+	reset("one\ntwo");
+	editor_command(&ed, "%y");
+	char *snapshot = ed.register_text;
+	assert(snapshot && snapshot == ed.registers[0].text);
+	editor_command(&ed, "%d");
+	assert(ed.register_text == snapshot &&
+	       ed.registers[0].text == snapshot);
+	assert(!strcmp(snapshot, "one\ntwo\n"));
+	keys("\"0P");
+	expect("one\ntwo\n");
 	reset("one\ntwo\nthree\n");
 	keys("\"ayy");
 	assert(ed.registers[1].text && !strcmp(ed.registers[1].text, "one\n") &&

@@ -32,13 +32,19 @@ static size_t first_nonblank(const struct editor *ed, size_t p)
 }
 static size_t vertical(struct editor *ed, size_t p, long lines)
 {
-	size_t col = editor_column(ed, p), line = editor_line_number(ed, p),
-	       total = editor_line_count(ed);
-	if (lines < 0)
-		line -= min(line, (size_t)-lines);
-	else
-		line = min(total - 1, line + (size_t)lines);
-	p = editor_line_at(ed, line);
+	size_t col = editor_column(ed, p);
+	p = editor_line_start(ed, p);
+	while (lines < 0 && p) {
+		p = editor_line_start(ed, p - 1);
+		++lines;
+	}
+	while (lines > 0) {
+		size_t end = editor_line_end(ed, p);
+		if (end == ed->length)
+			break;
+		p = end + 1;
+		--lines;
+	}
 	size_t c = 0, end = editor_line_end(ed, p);
 	while (p < end && c < col) {
 		size_t step = ed->text[p] == '\t' ? 4 - c % 4 : 1;
@@ -86,66 +92,104 @@ static bool register_supported(char name)
 {
 	return register_slot(name) >= 0 || (name && strchr("\"_+*", name));
 }
-/* Store or append text; appending mixes characterwise and linewise text the way Vim does. */
-static bool store(struct editor_register *r, const char *text, size_t n,
-		  bool linewise, bool append)
+/* Register text is immutable. A named register, the unnamed register and
+ * outstanding Wayland clipboard offers can each outlive the others. */
+static char *register_alloc(size_t length)
 {
-	size_t old = append && r->text ? r->length : 0;
-	bool before = old && !r->linewise && linewise,
-	     after = old && r->linewise && !linewise;
-	char *data = malloc(old + before + n + after + 1);
-	if (!data)
-		return false;
-	if (old)
-		memcpy(data, r->text, old);
-	if (before)
-		data[old] = '\n';
-	memcpy(data + old + before, text, n);
-	if (after)
-		data[old + before + n] = '\n';
-	free(r->text);
-	r->text = data;
-	r->length = old + before + n + after;
-	r->text[r->length] = 0;
-	r->linewise = old ? r->linewise || linewise : linewise;
-	return true;
+	if (length > SIZE_MAX - sizeof(unsigned) - 1)
+		return NULL;
+	unsigned *refs = malloc(sizeof(*refs) + length + 1);
+	if (!refs)
+		return NULL;
+	*refs = 1;
+	char *text = (char *)(refs + 1);
+	text[length] = 0;
+	return text;
 }
+char *editor_register_retain(char *text)
+{
+	if (text)
+		++*((unsigned *)text - 1);
+	return text;
+}
+void editor_register_release(char *text)
+{
+	if (!text)
+		return;
+	unsigned *refs = (unsigned *)text - 1;
+	if (!--*refs)
+		free(refs);
+}
+
+static bool same_text(const char *value, size_t length, const char *text,
+		      size_t n, bool newline)
+{
+	return value && length == n + newline &&
+	       (!newline || value[n] == '\n') && !memcmp(value, text, n);
+}
+
 void editor_yank(struct editor *ed, size_t a, size_t b, bool linewise,
 		 bool yank)
 {
 	if (b <= a || ed->register_name == '_')
 		return;
-	char *copy = malloc(b - a + 2);
-	if (!copy)
-		return;
-	memcpy(copy, ed->text + a, b - a);
-	size_t n = b - a;
-	if (linewise && copy[n - 1] != '\n')
-		copy[n++] = '\n';
-	copy[n] = 0;
 	struct editor_register *named = named_register(ed, ed->register_name);
-	if (named) {
-		bool ok = store(named, copy, n, linewise,
-				isupper((unsigned char)ed->register_name));
-		free(copy);
-		/* Like Vim, the unnamed register also gets what was stored. */
-		if (!ok || !(copy = malloc(named->length + 1)))
+	struct editor_register *zero = &ed->registers[0];
+	bool append = named && named->length &&
+		      isupper((unsigned char)ed->register_name);
+	if (!named && yank)
+		named = zero;
+	const char *text = ed->text + a;
+	size_t n = b - a;
+	bool newline = linewise && text[n - 1] != '\n';
+	size_t length = n + newline;
+	char *copy;
+	if (append) {
+		/* When mixing linewise and characterwise registers, terminate
+		 * the characterwise part with a newline. */
+		bool before = !named->linewise && linewise;
+		bool after = named->linewise && !linewise;
+		if (named->length > SIZE_MAX - length - 1)
 			return;
-		memcpy(copy, named->text, named->length + 1);
-		n = named->length;
-		linewise = named->linewise;
-	} else if (yank)
-		store(&ed->registers[0], copy, n, linewise, false);
-	free(ed->register_text);
+		length += named->length + before + after;
+		copy = register_alloc(length);
+		if (!copy)
+			return;
+		memcpy(copy, named->text, named->length);
+		if (before)
+			copy[named->length] = '\n';
+		memcpy(copy + named->length + before, text, n);
+		if (newline || after)
+			copy[length - 1] = '\n';
+		linewise = named->linewise || linewise;
+	} else if (same_text(ed->register_text, ed->register_length, text, n,
+			     newline))
+		copy = editor_register_retain(ed->register_text);
+	else if (same_text(zero->text, zero->length, text, n, newline))
+		copy = editor_register_retain(zero->text);
+	else {
+		copy = register_alloc(length);
+		if (!copy)
+			return;
+		memcpy(copy, text, n);
+		if (newline)
+			copy[n] = '\n';
+	}
+	if (named) {
+		editor_register_release(named->text);
+		*named = (struct editor_register){ editor_register_retain(copy),
+						   length, linewise };
+	}
+	editor_register_release(ed->register_text);
 	ed->register_text = copy;
-	ed->register_length = n;
+	ed->register_length = length;
 	ed->register_linewise = linewise;
 	ed->requests |= ED_COPY;
 }
 void editor_forget_registers(struct editor *ed, const char *text)
 {
 	if (ed->register_text && strstr(ed->register_text, text)) {
-		free(ed->register_text);
+		editor_register_release(ed->register_text);
 		ed->register_text = NULL;
 		ed->register_length = 0;
 	}
@@ -153,7 +197,7 @@ void editor_forget_registers(struct editor *ed, const char *text)
 	     i < sizeof(ed->registers) / sizeof(ed->registers[0]); ++i)
 		if (ed->registers[i].text &&
 		    strstr(ed->registers[i].text, text)) {
-			free(ed->registers[i].text);
+			editor_register_release(ed->registers[i].text);
 			ed->registers[i] = (struct editor_register){ 0 };
 		}
 }

@@ -22,10 +22,49 @@ static void command(struct editor *ed, const char *text)
 	editor_input(ed, KEY_ENTER, "");
 }
 
+static void indexed_lines(void)
+{
+	struct editor ed = { 0 };
+	assert(editor_open(&ed, NULL));
+	char text[32768];
+	for (size_t i = 0; i < sizeof(text); i += 8)
+		memcpy(text + i, "example\n", 8);
+	memcpy(text, "```    ", 7);
+	memcpy(text + 24576, "```    ", 7);
+	assert(editor_replace(&ed, 0, 0, text, sizeof(text)));
+	editor_index_lines(&ed, ed.length);
+	assert(ed.lines.used && editor_line_count(&ed) == 4097);
+	assert(editor_line_number(&ed, 16385) == 2048);
+	assert(editor_line_at(&ed, 2048) == 16384);
+	assert(editor_fence_before(&ed, 16384) == '`');
+	assert(!editor_fence_before(&ed, ed.length));
+	/* Change the marker at a checkpoint, then edit before all checkpoints. */
+	assert(editor_replace(&ed, 16384, 16384, "```\n", 4));
+	editor_index_lines(&ed, ed.length);
+	assert(!editor_fence_before(&ed, 16388));
+	assert(editor_line_at(&ed, 2049) == 16388);
+	assert(editor_line_count(&ed) == 4098);
+	assert(editor_replace(&ed, 0, 8, "", 0));
+	editor_index_lines(&ed, ed.length);
+	assert(editor_line_count(&ed) == 4097);
+	assert(editor_fence_before(&ed, 16380) == '`');
+	editor_undo(&ed, false);
+	editor_undo(&ed, false);
+	editor_index_lines(&ed, ed.length);
+	assert(editor_line_count(&ed) == 4097 &&
+	       !editor_fence_before(&ed, ed.length));
+	editor_undo(&ed, true);
+	editor_index_lines(&ed, ed.length);
+	assert(editor_line_count(&ed) == 4098 &&
+	       editor_fence_before(&ed, ed.length) == '`');
+	editor_destroy(&ed);
+}
+
 int main(void)
 {
 	char directory[] = "/tmp/mib-test-XXXXXX";
 	assert(mkdtemp(directory));
+	indexed_lines();
 	char path[512], alias[512];
 	snprintf(path, sizeof(path), "%s/file.txt", directory);
 	snprintf(alias, sizeof(alias), "%s/link.txt", directory);

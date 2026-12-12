@@ -137,13 +137,14 @@ bool editor_open(struct editor *ed, const char *filename)
 void editor_destroy(struct editor *ed)
 {
 	editor_history_clear(ed);
-	free(ed->register_text);
+	free(ed->lines.points);
+	editor_register_release(ed->register_text);
 	free(ed->dot);
 	free(ed->replace_original);
 	free(ed->dot_record);
 	for (unsigned i = 0;
 	     i < sizeof(ed->registers) / sizeof(ed->registers[0]); ++i)
-		free(ed->registers[i].text);
+		editor_register_release(ed->registers[i].text);
 	for (unsigned i = 0; i < ed->history_count; ++i)
 		free(ed->command_history[i]);
 	free(ed->text);
@@ -180,9 +181,10 @@ size_t editor_line_start(const struct editor *ed, size_t pos)
 
 size_t editor_line_end(const struct editor *ed, size_t pos)
 {
-	while (pos < ed->length && ed->text[pos] != '\n')
-		++pos;
-	return pos;
+	if (pos >= ed->length)
+		return pos;
+	const char *end = memchr(ed->text + pos, '\n', ed->length - pos);
+	return end ? (size_t)(end - ed->text) : ed->length;
 }
 
 size_t editor_column(const struct editor *ed, size_t pos)
@@ -292,22 +294,149 @@ bool editor_write(struct editor *ed, const char *filename, bool force)
 	return true;
 }
 
+/* Checkpoints describe the state before a whole line, including any open
+ * Markdown fence. Only index the part of the document we have visited. */
+struct checkpoint {
+	size_t offset, line;
+	char fence;
+};
+enum { INDEX_STEP = 8192 };
+
+static size_t newlines(const char *text, size_t length)
+{
+	size_t n = 0;
+	for (size_t i = 0; i < length; ++n) {
+		const char *next = memchr(text + i, '\n', length - i);
+		if (!next)
+			break;
+		i = (size_t)(next - text) + 1;
+	}
+	return n;
+}
+
+static size_t upper_bound(const struct line_index *index, size_t value,
+			  bool by_line)
+{
+	size_t lo = 0, hi = index->used;
+	while (lo < hi) {
+		size_t mid = lo + (hi - lo) / 2;
+		const struct checkpoint *c = &index->points[mid];
+		if ((by_line ? c->line : c->offset) <= value)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	return lo;
+}
+
+static struct checkpoint preceding(const struct editor *ed, size_t value,
+				   bool by_line)
+{
+	size_t n = upper_bound(&ed->lines, value, by_line);
+	return n ? ed->lines.points[n - 1] : (struct checkpoint){ 0 };
+}
+
+static void advance_line(const struct editor *ed, struct checkpoint *c,
+			 size_t next)
+{
+	char marker = editor_fence(ed, c->offset);
+	if (marker)
+		c->fence = !c->fence	      ? marker :
+			   c->fence == marker ? 0 :
+						c->fence;
+	c->offset = next;
+	++c->line;
+}
+
+void editor_index_lines(struct editor *ed, size_t through)
+{
+	struct line_index *idx = &ed->lines;
+	if (!idx->total)
+		idx->total = newlines(ed->text, ed->length) + 1;
+	if (through > ed->length)
+		through = ed->length;
+	struct checkpoint c = idx->used ? idx->points[idx->used - 1] :
+					  (struct checkpoint){ 0 };
+	if (through <= c.offset || through - c.offset < INDEX_STEP)
+		return;
+	size_t last = c.offset;
+	while (c.offset < through) {
+		size_t end = editor_line_end(ed, c.offset);
+		if (end >= through)
+			break;
+		advance_line(ed, &c, end + 1);
+		if (c.offset - last < INDEX_STEP)
+			continue;
+		if (idx->used == idx->capacity) {
+			size_t capacity = idx->capacity ? idx->capacity * 2 : 8;
+			struct checkpoint *points = realloc(
+				idx->points, capacity * sizeof(*points));
+			if (!points)
+				return; /* Lookups can always scan from the previous point. */
+			idx->points = points;
+			idx->capacity = capacity;
+		}
+		idx->points[idx->used++] = c;
+		last = c.offset;
+	}
+}
+
+void editor_before_replace(struct editor *ed, size_t from, size_t to,
+			   const char *text, size_t length)
+{
+	struct line_index *idx = &ed->lines;
+	if (idx->total) {
+		idx->total -= newlines(ed->text + from, to - from);
+		idx->total += newlines(text, length);
+	}
+	idx->used = upper_bound(idx, from, false);
+	if (idx->capacity && ed->length - (to - from) + length < INDEX_STEP) {
+		free(idx->points);
+		idx->points = NULL;
+		idx->capacity = 0;
+	}
+	/* The unchanged ends bound all edits since the last media scan. */
+	if (from < ed->media_prefix)
+		ed->media_prefix = from;
+	if (ed->length - to < ed->media_suffix)
+		ed->media_suffix = ed->length - to;
+}
+
+char editor_fence_before(const struct editor *ed, size_t start)
+{
+	struct checkpoint c = preceding(ed, start, false);
+	while (c.offset < start) {
+		size_t end = editor_line_end(ed, c.offset);
+		if (end >= start)
+			break;
+		advance_line(ed, &c, end + 1);
+	}
+	return c.fence;
+}
+
 size_t editor_line_at(const struct editor *ed, size_t line)
 {
-	size_t p = 0;
-	while (line-- && p < ed->length) {
+	struct checkpoint c = preceding(ed, line, true);
+	size_t p = c.offset;
+	while (c.line < line && p < ed->length) {
 		p = editor_line_end(ed, p);
 		if (p < ed->length)
 			++p;
+		++c.line;
 	}
 	return p;
 }
 size_t editor_line_number(const struct editor *ed, size_t pos)
 {
-	size_t n = 0;
-	for (size_t i = 0; i < pos && i < ed->length; ++i)
-		n += ed->text[i] == '\n';
-	return n;
+	if (pos >= ed->length) {
+		if (ed->lines.total)
+			return ed->lines.total - 1;
+		pos = ed->length;
+	}
+	struct checkpoint c = preceding(ed, pos, false);
+	return c.line + (pos > c.offset ?
+				 newlines(ed->text + c.offset, pos - c.offset) :
+				 0);
 }
 size_t editor_line_count(const struct editor *ed)
 {
@@ -332,6 +461,9 @@ bool editor_reload(struct editor *ed)
 		editor_destroy(&other);
 		return false;
 	}
+	free(ed->lines.points);
+	ed->lines = (struct line_index){ 0 };
+	ed->media_prefix = ed->media_suffix = 0;
 	free(ed->text);
 	ed->text = other.text;
 	other.text = NULL;
@@ -352,10 +484,12 @@ bool editor_reload(struct editor *ed)
 
 char editor_fence(const struct editor *ed, size_t p)
 {
-	size_t start = p, end = editor_line_end(ed, p);
-	while (p < end && p - start < 3 && ed->text[p] == ' ')
+	/* The marker must fit in the first six bytes and cannot span a newline. */
+	size_t start = p;
+	while (p < ed->length && p - start < 3 && ed->text[p] == ' ')
 		++p;
-	if (p + 3 > end || (ed->text[p] != '`' && ed->text[p] != '~'))
+	if (p >= ed->length || ed->length - p < 3 ||
+	    (ed->text[p] != '`' && ed->text[p] != '~'))
 		return 0;
 	return ed->text[p] == ed->text[p + 1] &&
 			       ed->text[p] == ed->text[p + 2] ?
@@ -397,7 +531,6 @@ bool editor_code_block(const struct editor *ed, size_t position, size_t *from,
 bool editor_heading(const struct editor *ed, size_t p)
 {
 	size_t start = editor_line_start(ed, p), end = editor_line_end(ed, p);
-	char fenced = 0;
 	if (start == end || ed->text[start] != '#')
 		return false;
 	size_t at = start;
@@ -405,12 +538,5 @@ bool editor_heading(const struct editor *ed, size_t p)
 		++at;
 	if (at - start > 6 || at == end || ed->text[at] != ' ')
 		return false;
-	for (size_t line = 0; line < start;) {
-		char marker = editor_fence(ed, line);
-		if (marker)
-			fenced = fenced ? (fenced == marker ? 0 : fenced) :
-					  marker;
-		line = editor_line_end(ed, line) + 1;
-	}
-	return !fenced;
+	return !editor_fence_before(ed, start);
 }

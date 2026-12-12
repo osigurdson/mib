@@ -13,7 +13,7 @@
 #define ROOM_FIELDS                                                                                \
     X(text) X(filename) X(length) X(capacity) X(cursor) X(top) X(left) X(anchor)                   \
     X(desired_column) X(visual_first) X(visual_last) X(modified) X(crlf) X(revision)               \
-    X(saved_hash) X(history) X(context) X(jump_count) X(jump_index) X(readonly)
+    X(lines) X(saved_hash) X(history) X(context) X(jump_count) X(jump_index) X(readonly)
 /* clang-format on */
 
 static void stash(struct editor *ed, struct page *page)

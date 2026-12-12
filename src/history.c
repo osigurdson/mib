@@ -82,6 +82,7 @@ bool editor_raw_replace(struct editor *ed, size_t from, size_t to,
 	size_t total = ed->length - (to - from) + length;
 	if (!editor_reserve(ed, total + 1))
 		return false;
+	editor_before_replace(ed, from, to, text, length);
 	editor_shift_marks(ed, from, to, length);
 	memmove(ed->text + from + length, ed->text + to, ed->length - to);
 	if (length)

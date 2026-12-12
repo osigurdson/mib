@@ -1187,6 +1187,18 @@ static void number_options(void)
 	assert(app_paint(&app, pixels, 320, 200, 320));
 	assert(app.gutter == 0 && app.text_x == text_x - gutter);
 	assert(app_hit_test(&app, app.padding, app.padding) == 0);
+
+	/* Start below the first line. The wrapped cursor line counts only once. */
+	const char *text = "a\nb\nabcdefghijklmnop\nc\n";
+	assert(editor_replace(&app.editor, 0, app.editor.length, text,
+			      strlen(text)));
+	editor_command(&app.editor, "set rnu wrapwidth=12");
+	app.editor.top = 2;
+	app.editor.cursor = 4;
+	assert(app_paint(&app, pixels, 320, 200, 320));
+	assert(!gutter_ink(&app, pixels, 2, 3));
+	assert(gutter_ink(&app, pixels, 0, 3) &&
+	       same_gutter(&app, pixels, 0, 3));
 	app_close(&app);
 }
 
@@ -1280,8 +1292,37 @@ static void title_toast(void)
 	app_close(&app);
 }
 
+static void repeated_motion(void)
+{
+	struct app app;
+	assert(app_open(&app));
+	type(&app, "ia\nb");
+	app_input(&app, KEY_ESCAPE, "");
+	app.dirty = false;
+	app_input(&app, KEY_TEXT, "j");
+	assert(!app.dirty && app.editor.cursor == 2);
+	app_input(&app, KEY_UP, "");
+	assert(app.dirty && !app.editor.cursor);
+	app_input(&app, KEY_UP, "");
+	assert(app.dirty); /* A pending paint must survive the repeat. */
+	app.dirty = false;
+	app_input(&app, KEY_UP, "");
+	assert(!app.dirty);
+	app.follow_cursor = false;
+	app_input(&app, KEY_UP, "");
+	assert(app.dirty && app.follow_cursor);
+	app_input(&app, KEY_TEXT, "i");
+	app.dirty = false;
+	app_input(&app, KEY_BACKSPACE, "");
+	assert(!app.dirty && !app.editor.cursor);
+	app_input(&app, KEY_DELETE, "");
+	assert(app.dirty && !app.editor.cursor);
+	app_close(&app);
+}
+
 int main(void)
 {
+	repeated_motion();
 	link_hover();
 	cursor_beacon();
 	title_toast();

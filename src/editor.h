@@ -85,7 +85,13 @@ struct editor_register {
 	size_t length;
 	bool linewise;
 };
+struct line_index {
+	struct checkpoint *points;
+	size_t used, capacity, total;
+};
 struct editor {
+	struct line_index lines;
+	size_t media_prefix, media_suffix;
 	char *text, *filename;
 	size_t length, capacity, cursor, top, left;
 	enum editor_mode mode;
@@ -167,6 +173,8 @@ bool editor_save(struct editor *ed, const char *filename);
 bool editor_reload(struct editor *ed);
 void editor_command(struct editor *ed, const char *command);
 bool editor_match_at(const struct editor *ed, size_t position);
+void editor_index_lines(struct editor *ed, size_t through);
+char editor_fence_before(const struct editor *ed, size_t start);
 char editor_fence(const struct editor *ed, size_t position);
 /* Whether POSITION is in a fenced code block, fence lines included. FROM and TO bound the
  * text between the fences, without the line break before the closing fence. */
@@ -177,6 +185,10 @@ void editor_search(struct editor *ed, bool forward, unsigned count);
 bool editor_selection(const struct editor *ed, size_t *from, size_t *to,
 		      bool *linewise);
 /* Drop register contents that mention text, such as a deleted image's asset name. */
+/* Only for text owned by an editor register. Keep a clipboard snapshot
+ * alive even if a later edit replaces the register. */
+char *editor_register_retain(char *text);
+void editor_register_release(char *text);
 void editor_forget_registers(struct editor *ed, const char *text);
 /* Report read-only polish mode before starting an edit or import. */
 bool editor_colorscheme(struct editor *ed, const char *name);

@@ -1031,6 +1031,37 @@ static void fifo_test(const char *root)
 	assert(!unlink(fifo));
 }
 #endif
+static void edited_references(const char *directory)
+{
+	struct app app;
+	assert(app_open(&app));
+	app.directory = strdup(directory);
+	assert(app.directory);
+	struct editor *ed = &app.editor;
+	const char *text = "![](assets/a.png)\nbody\n![alt|42](assets/b.png)";
+	assert(editor_replace(ed, 0, 0, text, strlen(text)));
+	const struct media_entry *first = media_at(&app, 0);
+	assert(first);
+	size_t body = first->end + 1;
+	/* Two edits before a sync shift the untouched reference and its size suffix. */
+	assert(editor_replace(ed, body, body, "more\n", 5));
+	assert(editor_replace(ed, body + 5, body + 9, "x", 1));
+	const struct media_entry *last = media_at(&app, ed->length);
+	assert(last && last->start == body + 7 && last->end == ed->length);
+	assert(last->size == 42 && ed->text[last->alt_size] == '|' &&
+	       ed->text[last->alt_end] == ']');
+	/* Joining the image to text hides it. Undo splits it back out. */
+	assert(editor_replace(ed, body + 6, body + 7, "", 0));
+	assert(!media_at(&app, ed->length) && media_at(&app, 0));
+	editor_undo(ed, false);
+	assert(media_at(&app, ed->length));
+	assert(editor_replace(ed, 0, body, "", 0));
+	assert(!media_at(&app, 0));
+	last = media_at(&app, ed->length);
+	assert(last && last->start == 7 && last->size == 42);
+	app_close(&app);
+}
+
 int main(int argc, char **argv)
 {
 	char directory[1024];
@@ -1069,6 +1100,7 @@ int main(int argc, char **argv)
 	size_t bytes;
 	unsigned char *png = image_png(rgba, 320, 180, &bytes);
 	assert(png);
+	edited_references(directory);
 	image_typing_test(directory, png, bytes);
 	resize_test(directory, png, bytes);
 	cleanup_test(directory, png, bytes);

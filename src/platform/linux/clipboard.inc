@@ -23,7 +23,7 @@ struct clipboard_source {
 	char *data,
 		*fragment; /* data is PNG bytes when png, otherwise UTF-8 text */
 	size_t length, fragment_length;
-	bool png;
+	bool png, register_text;
 	struct clipboard_send sends[4];
 };
 static void offer_unref(struct clipboard_offer *offer)
@@ -271,7 +271,10 @@ static void source_free(struct clipboard_source *source)
 		if (source->sends[i].fd >= 0)
 			close(source->sends[i].fd);
 	wl_data_source_destroy(source->proxy);
-	free(source->data);
+	if (source->register_text)
+		editor_register_release(source->data);
+	else
+		free(source->data);
 	free(source->fragment);
 	free(source);
 }
@@ -379,7 +382,7 @@ static void linux_service(struct app *app, unsigned requests, void *context)
 	if (requests & (ED_COPY | ED_COPY_OCR)) {
 		char *data = NULL;
 		size_t n = 0;
-		bool png = false;
+		bool png = false, register_text = false;
 		const char *image_path =
 			requests & ED_COPY_OCR ? NULL : app->clipboard_image;
 		if (image_path) {
@@ -389,9 +392,8 @@ static void linux_service(struct app *app, unsigned requests, void *context)
 			data = media_ocr_text(app, &n);
 		else if (ed->register_text) {
 			n = ed->register_length;
-			data = malloc(n + 1);
-			if (data)
-				memcpy(data, ed->register_text, n + 1);
+			data = ed->register_text;
+			register_text = true;
 		}
 		if (data && c->data_manager && c->data_device && c->serial) {
 			unsigned count = 0;
@@ -407,7 +409,10 @@ static void linux_service(struct app *app, unsigned requests, void *context)
 			struct clipboard_source *s = calloc(1, sizeof(*s));
 			if (s) {
 				s->client = c;
-				s->data = data;
+				s->register_text = register_text;
+				s->data = register_text ?
+						  editor_register_retain(data) :
+						  data;
 				s->length = n;
 				s->png = png;
 				if (!(requests & ED_COPY_OCR))
@@ -443,7 +448,8 @@ static void linux_service(struct app *app, unsigned requests, void *context)
 				data = NULL;
 			}
 		}
-		free(data);
+		if (!register_text)
+			free(data);
 	}
 	if (requests & ED_PASTE) {
 		if (!receive_start(c, c->selection_offer))

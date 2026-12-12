@@ -2,6 +2,8 @@
 #define EDIT_INTERNAL_H
 #include "editor.h"
 bool editor_reserve(struct editor *ed, size_t needed);
+void editor_before_replace(struct editor *ed, size_t from, size_t to,
+			   const char *text, size_t length);
 bool editor_raw_replace(struct editor *ed, size_t from, size_t to,
 			const char *text, size_t length);
 uint64_t editor_hash(const struct editor *ed);

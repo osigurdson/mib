@@ -301,22 +301,46 @@ void media_sync(struct app *app)
 	struct editor *ed = &app->editor;
 	if (app->media_scanned && app->media_revision == ed->revision)
 		return;
+	/* Expand the changed range to whole lines in both versions. At the
+	 * entry limit, deleting a reference can reveal an untracked one. */
+	size_t begin = 0, last = ed->length;
+	unsigned first = 0, tail = old ? old->count : 0;
+	if (app->media_scanned && tail < IMAGE_LIMIT) {
+		begin = editor_line_start(ed, ed->media_prefix);
+		last = editor_line_end(ed, ed->length - ed->media_suffix);
+		size_t old_last = app->media_length - (ed->length - last);
+		while (first < tail && old->entries[first].end < begin)
+			++first;
+		while (tail > first && old->entries[tail - 1].start > old_last)
+			--tail;
+	}
+	size_t previous_length = app->media_length;
+	app->media_length = ed->length;
+	ed->media_prefix = ed->media_suffix = ed->length;
 	app->media_scanned = true;
 	app->media_revision = ed->revision;
 	if (!app->directory)
 		return;
 	struct media_entry *entries = NULL;
 	unsigned count = 0, capacity = 0;
-	for (size_t p = 0; p < ed->length;) {
+	for (size_t p = begin; p < last && first + count < IMAGE_LIMIT;) {
+		const char *bang = memchr(ed->text + p, '!', last - p);
+		if (!bang)
+			break;
+		p = (size_t)(bang - ed->text);
 		size_t end = editor_line_end(ed, p);
 		char name[256];
-		if (count < IMAGE_LIMIT && parse(ed, p, end, name)) {
+		if ((!p || ed->text[p - 1] == '\n') &&
+		    parse(ed, p, end, name)) {
 			if (count == capacity) {
 				unsigned next = capacity ? capacity * 2 : 8;
 				struct media_entry *q =
 					realloc(entries, next * sizeof(*q));
-				if (!q)
-					break;
+				if (!q) {
+					free(entries);
+					app->media_scanned = false;
+					return;
+				}
 				entries = q;
 				capacity = next;
 			}
@@ -356,23 +380,47 @@ void media_sync(struct app *app)
 			break;
 		p = end + 1;
 	}
-	if (!old && !count) {
-		free(entries);
+	if (!old && !count)
 		return;
-	}
 	if (!old) {
 		old = calloc(1, sizeof(*old));
 		if (!old) {
 			free(entries);
+			app->media_scanned = false;
 			return;
 		}
 		app->media = old;
 	}
-	for (unsigned i = 0; i < count; ++i)
+	unsigned kept = old->count - tail;
+	if (kept > IMAGE_LIMIT - first - count)
+		kept = IMAGE_LIMIT - first - count;
+	unsigned total = first + count + kept;
+	if (total > old->count) {
+		struct media_entry *q =
+			realloc(old->entries, total * sizeof(*q));
+		if (!q) {
+			free(entries);
+			app->media_scanned = false;
+			return;
+		}
+		old->entries = q;
+	}
+	if (kept && first + count != tail)
+		memmove(old->entries + first + count, old->entries + tail,
+			kept * sizeof(*old->entries));
+	for (unsigned i = first + count; i < total; ++i) {
+		struct media_entry *e = &old->entries[i];
+		e->start = ed->length - (previous_length - e->start);
+		e->end = ed->length - (previous_length - e->end);
+		e->alt_end = ed->length - (previous_length - e->alt_end);
+		e->alt_size = ed->length - (previous_length - e->alt_size);
+	}
+	for (unsigned i = 0; i < count; ++i) {
+		old->entries[first + i] = entries[i];
 		track_asset(app, entries[i].name);
-	free(old->entries);
-	old->entries = entries;
-	old->count = count;
+	}
+	free(entries);
+	old->count = total;
 	old->revision = ed->revision;
 }
 const struct media_entry *media_at(struct app *app, size_t p)

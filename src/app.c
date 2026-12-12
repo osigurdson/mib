@@ -54,6 +54,25 @@ static void open_page_list(struct app *app)
 }
 void app_input(struct app *app, enum editor_key key, const char *text)
 {
+	/* Process every repeat, but a plain motion at an edge may leave the
+	 * displayed frame unchanged. Preserve any outstanding redraw. */
+	const struct editor *before = &app->editor;
+	size_t old_cursor = before->cursor;
+	uint64_t old_revision = before->revision;
+	bool motion = key == KEY_LEFT || key == KEY_RIGHT || key == KEY_UP ||
+		      key == KEY_DOWN ||
+		      (key == KEY_TEXT && before->mode == NORMAL && text &&
+		       text[0] && !text[1] && strchr("hjkl", text[0]));
+	bool at_edge = before->mode == INSERT && !before->replacing &&
+		       ((key == KEY_BACKSPACE && !old_cursor) ||
+			(key == KEY_DELETE && old_cursor == before->length));
+	bool may_skip_paint =
+		(motion || at_edge) && app->follow_cursor &&
+		!app->context_menu && !before->command_active &&
+		!before->pending[0] && !before->message[0] && !app->image_hit &&
+		!app->code_copied &&
+		(before->mode == NORMAL ||
+		 (before->mode == INSERT && before->search_hidden));
 	media_sync(app);
 	app->ocr_retry = false;
 	app->image_hit = false;
@@ -299,7 +318,9 @@ void app_input(struct app *app, enum editor_key key, const char *text)
 	free(app->clipboard_image);
 	app->clipboard_image = NULL;
 	app->follow_cursor = key != KEY_CTRL_E && key != KEY_CTRL_Y;
-	app->dirty = true;
+	if (!may_skip_paint || app->editor.revision != old_revision ||
+	    app->editor.cursor != old_cursor || app->editor.message[0])
+		app->dirty = true;
 	if (app->editor.search_serial != search_serial) {
 		const struct media_entry *hit =
 			media_at(app, app->editor.cursor);
