@@ -168,11 +168,12 @@ static void keymap_endings(void)
 
 static void frame_limit(void)
 {
-	struct app app = { .dirty = true, .redraw_at = 1034 };
+	struct app app = { .dirty = true,
+			   .redraw_at = 1000 + APP_FRAME_INTERVAL_MS };
 	struct wayland_client client = { .app = &app, .configured = true };
 	assert(redraw_delay(&client, 1000) == APP_FRAME_INTERVAL_MS);
-	assert(redraw_delay(&client, 1033) == 1);
-	assert(redraw_delay(&client, 1034) == 0);
+	assert(redraw_delay(&client, app.redraw_at - 1) == 1);
+	assert(redraw_delay(&client, app.redraw_at) == 0);
 	assert(redraw_delay(&client, 2000) == 0);
 	client.frames[0].busy = client.frames[1].busy = true;
 	assert(redraw_delay(&client, 2000) ==

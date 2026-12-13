@@ -95,9 +95,16 @@ mib: $(LINUX_BUILD_DIR)/mib
 
 # Only the Linux executable uses these flags. Keep unwind tables in tests and tools.
 MIB_SIZE_FLAGS ?= -flto -fno-plt -fno-asynchronous-unwind-tables -fno-unwind-tables -Wl,-z,pack-relative-relocs
+# GCC skips the full-frame fill loop at -Os even with vectorization enabled.
+MIB_RENDER_FLAGS ?= $(if $(MIB_SIZE_FLAGS),-O1 -ftree-vectorize)
+MIB_CORE := $(CORE:src/render.c=$(LINUX_BUILD_DIR)/render.o)
+$(LINUX_BUILD_DIR)/render.o: private CFLAGS += $(filter-out -Wl%,$(MIB_SIZE_FLAGS)) $(MIB_RENDER_FLAGS)
+$(LINUX_BUILD_DIR)/render.o: src/render.c Makefile $(HEADERS) | $(LINUX_BUILD_DIR)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(INCLUDES) -c $< -o $@
+
 $(LINUX_BUILD_DIR)/mib: private CFLAGS += $(MIB_SIZE_FLAGS)
-$(LINUX_BUILD_DIR)/mib: Makefile src/main.c src/platform/linux/entry.c $(CORE) $(HEADERS) $(MEMORY) $(FILES) $(WINDOW) $(FONT_DATA) $(PROTOCOL_HEADERS) $(PROTOCOL_SOURCES) | $(LINUX_BUILD_DIR)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(INCLUDES) $(WAYLAND_CFLAGS) $(LDFLAGS) -o $@ src/main.c src/platform/linux/entry.c $(CORE) $(MEMORY) $(FILES) $(WINDOW) $(PROTOCOL_SOURCES) $(WAYLAND_LIBS) $(LDLIBS)
+$(LINUX_BUILD_DIR)/mib: Makefile src/main.c src/platform/linux/entry.c $(MIB_CORE) $(HEADERS) $(MEMORY) $(FILES) $(WINDOW) $(FONT_DATA) $(PROTOCOL_HEADERS) $(PROTOCOL_SOURCES) | $(LINUX_BUILD_DIR)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(INCLUDES) $(WAYLAND_CFLAGS) $(LDFLAGS) -o $@ src/main.c src/platform/linux/entry.c $(MIB_CORE) $(MEMORY) $(FILES) $(WINDOW) $(PROTOCOL_SOURCES) $(WAYLAND_LIBS) $(LDLIBS)
 
 run: mib
 	"$(LINUX_BUILD_DIR)/mib"

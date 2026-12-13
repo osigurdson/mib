@@ -4,8 +4,8 @@
 #include "tiny-font.h"
 #include "markdown.h"
 
-/* Round up to whole milliseconds so redraws never exceed 30 FPS. */
-enum { APP_FRAME_INTERVAL_MS = (1000 + 30 - 1) / 30 };
+/* Round up to whole milliseconds so redraws never exceed 24 FPS. */
+enum { APP_FRAME_INTERVAL_MS = (1000 + 24 - 1) / 24 };
 
 /* The image context menu: Copy Image, Copy Text from Image, Open Image. */
 enum { CONTEXT_ITEMS = 3 };

@@ -84,7 +84,10 @@ and settings are kept.
 packaging. `make clean` removes the build.
 
 The Linux executable uses size optimization, link-time optimization and packed
-relative relocations. It omits most runtime unwind tables, which can limit
+relative relocations. It builds `src/render.c` with `-O1 -ftree-vectorize` so GCC can
+vectorize the background fill. Use `make -B MIB_RENDER_FLAGS=` to build it with
+the same flags as the rest of the editor.
+It omits most runtime unwind tables, which can limit
 backtraces. For a toolchain without these features or for easier debugging,
 run `make -B MIB_SIZE_FLAGS=` to rebuild with the standard flags.
 
