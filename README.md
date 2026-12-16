@@ -28,6 +28,19 @@ It covers most European languages (Latin, Greek and Cyrillic scripts). If you ne
 language, [open an issue](https://github.com/osigurdson/mib/issues) and I'm happy to add it.
 I only know English, so please also let me know if anything looks off in your language.
 
+## Efficiency
+
+One fully used logical CPU equals 1,000 millicores. These are median CPU usage
+figures for mib’s main thread across three [benchmark runs](#development) on
+one Linux machine with OCR disabled. Results vary by hardware and workload.
+
+| Activity | Millicores |
+| --- | ---: |
+| Idle, focused or in the background | 0 |
+| Typing | 8 |
+| Scrolling through text | 25 |
+| Scrolling through image-heavy notes | 116 |
+
 ## Install
 
 On Linux (x86_64, Wayland, glibc 2.39 or newer):
