@@ -187,7 +187,37 @@ for the parity check:
 ```sh
 make test-linux-e2e  # real keyboard and clipboard input, large notes, undo/redo
 make vim-compare     # type each case in tests/vim-compare.toml into mib and Vim, compare
+make power           # three runs of the Linux power benchmark, OCR disabled
 ```
+
+`make power` measures a compositor-only baseline, startup through the first buffer
+commit, focused idle, typing 50 characters, 200 downward motions on text and
+image-heavy pages, and background idle while a second mib window has focus.
+It uses temporary notes and a 1280×800 virtual display. The two-second settling
+period excludes the startup cursor animation from idle measurements.
+
+Compare the median and range across runs on the same machine. One fully busy
+logical CPU is 100% or 1,000 millicores. For example, 20 millicores means the
+mib main thread used 20 ms of CPU time per second. Active phases also report
+CPU milliseconds per key sent. Scheduler runs include preemptions. Wayland
+tracing counts surface commits and adds some overhead.
+
+For power measurements, unplug, keep display brightness fixed and minimize
+other activity. Run `make power ARGS="--seconds 60 --cycles 12 --samples 3"`.
+`--seconds` sets each idle interval. Each cycle adds five seconds of typing
+and five seconds to each scrolling phase. Scrolling reverses every 200 keys.
+
+- `BAT0_gauge_mW` averages whole-machine discharge readings once per second
+  after a five-second settling period. At least five samples are required.
+- `BAT0_mW` uses the decrease in battery energy over at least 60 seconds.
+  Readable Intel RAPL counters give package power in `package-0_mW`.
+- `_vs_baseline_mW` compares focused idle with the compositor alone.
+  Typing and text scrolling use focused idle as their reference. Image scrolling
+  uses the preceding background phase with the image window focused and idle.
+
+These differences include input generation, compositor work and unrelated
+system activity. Small or negative differences can reflect noise. Compare
+them with the spread across runs before drawing conclusions.
 
 GitHub Actions runs `make`, `make test` and `make format-check` on every push and pull
 request (`.github/workflows/ci.yml`). Windows isn't in CI yet; run `make test-windows`

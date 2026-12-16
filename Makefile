@@ -44,7 +44,7 @@ CLANG_FORMAT ?= clang-format
 # Every C file mib owns; third_party/ keeps its upstream formatting.
 FORMAT_FILES = $(shell git ls-files '*.c' '*.h' '*.inc' ':!third_party')
 
-.PHONY: FORCE all compile-commands format format-check fuzz run install windows run-windows test-windows test-linux-e2e vim-compare clean test memory subset-font mib editor-test client-test font-test app-test modal-test session-test media-test ocr-test clipboard-test image-test page-preview font-preview demo-frames demo
+.PHONY: FORCE all compile-commands format format-check fuzz run install windows run-windows test-windows test-linux-e2e vim-compare clean test memory power subset-font mib editor-test client-test font-test app-test modal-test session-test media-test ocr-test clipboard-test image-test page-preview font-preview demo-frames demo
 all: mib
 
 $(LINUX_BUILD_DIR) $(TEST_BIN) $(TOOL_BIN) $(GEN):
@@ -272,6 +272,9 @@ format:
 
 format-check:
 	$(CLANG_FORMAT) --dry-run -Werror $(FORMAT_FILES)
+
+power: mib
+	$(PYTHON) tools/measure-power.py --binary "$(LINUX_BUILD_DIR)/mib" $(ARGS)
 
 memory: mib
 	$(PYTHON) tools/measure-memory.py --binary "$(LINUX_BUILD_DIR)/mib"
