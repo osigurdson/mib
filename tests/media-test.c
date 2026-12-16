@@ -52,7 +52,10 @@ static void pages_test(const char *root, const unsigned char *png, size_t bytes)
 	char *fragment = media_fragment(&app, &length);
 	assert(fragment);
 	app_input(&app, KEY_CTRL_S, "");
+	static uint32_t pixels[800 * 560];
+	assert(app_paint(&app, pixels, 800, 560, 800) && app.images);
 	assert(app_page_switch(&app, 1));
+	assert(!app.images && !app.images_until);
 	assert(media_paste_fragment(&app, (unsigned char *)fragment, length));
 	free(fragment);
 	app.editor.cursor =
@@ -439,6 +442,70 @@ static void command(struct app *app, const char *line)
 	keys(app, line);
 	app_input(app, KEY_ENTER, "");
 }
+static void cache_test(struct app *app, const unsigned char *png, size_t bytes)
+{
+	enum { width = 1900, height = 1200 };
+	uint32_t *pixels = malloc(width * height * sizeof(*pixels));
+	assert(pixels);
+	app->editor.wrapwidth = 0;
+	assert(app_paint(app, pixels, width, height, width));
+	size_t at =
+		(size_t)(app->image_box_y + 20) * width + app->image_box_x + 20;
+	uint32_t original = pixels[at];
+	struct cached_image *first = app->images;
+	size_t used = app->image_bytes;
+	assert(first && used >= 320 * 180 * 4);
+	assert(app_paint(app, pixels, width, height, width));
+	assert(app->images == first && app->image_bytes == used &&
+	       pixels[at] == original);
+
+	/* A replacement at the same path must also blend against the live selection. */
+	char *path = media_target(app);
+	unsigned char rgba[] = { 255, 0, 0, 128 };
+	size_t n;
+	unsigned char *replacement = image_png(rgba, 1, 1, &n);
+	char error[128];
+	assert(path && replacement &&
+	       platform_file_write_atomic(path, (char *)replacement, n, error,
+					  sizeof(error)));
+	free(replacement);
+	assert(app_paint(app, pixels, width, height, width));
+	assert(pixels[at] != original && app->images != first);
+	uint32_t selected = pixels[at];
+	app->editor.light = !app->editor.light;
+	assert(app_paint(app, pixels, width, height, width));
+	assert(pixels[at] != selected);
+	app->editor.light = !app->editor.light;
+	assert(platform_file_write_atomic(path, (const char *)png, bytes, error,
+					  sizeof(error)));
+	free(path);
+	assert(app_paint(app, pixels, width, height, width) &&
+	       pixels[at] == original);
+
+	/* Two large sizes cannot both fit. Oversized draws bypass the cache. */
+	command(app, "resize 1100");
+	assert(app_paint(app, pixels, width, height, width));
+	assert(app->image_box_w == 1100 && app->image_bytes > 2500000);
+	command(app, "resize 1200");
+	assert(app_paint(app, pixels, width, height, width));
+	assert(app->image_box_w == 1200 && app->image_bytes <= 4 * 1024 * 1024);
+	app->dirty = false;
+	app->images_until = session_now();
+	assert(app_deadline(app) == app->images_until);
+	app_tick(app);
+	assert(!app->images && !app->image_bytes && !app->images_until &&
+	       !app->dirty);
+	command(app, "resize 1600");
+	assert(app_paint(app, pixels, width, height, width));
+	assert(app->image_box_w == 1600 && !app->images);
+	command(app, "resize");
+	assert(app_paint(app, pixels, width, height, width) && app->images);
+	app_help_open(app);
+	assert(app->help && !app->images);
+	app_help_close(app);
+	free(pixels);
+}
+
 static void resize_test(const char *root, const unsigned char *png,
 			size_t bytes)
 {
@@ -456,6 +523,8 @@ static void resize_test(const char *root, const unsigned char *png,
 	assert(app.text_width > 400 && app.image_box && app.image_box_w == 320);
 	assert(!strcmp(alt(&app), ""));
 
+	cache_test(&app, png, bytes);
+	assert(app_paint(&app, pixels, 800, 560, 800));
 	/* + and - change the width by 10% of what is shown, with counts; = resets. */
 	keys(&app, "+");
 	assert(!strcmp(alt(&app), "|352") && media_at(&app, app.editor.cursor));

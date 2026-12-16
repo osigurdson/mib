@@ -13,9 +13,12 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--binary", type=Path, default=root / ".build/linux/mib")
 parser.add_argument("--kind", choices=("page", "image"), default="page")
 parser.add_argument("--samples", type=int, default=3)
-parser.add_argument("--delay", type=float, default=0.8)
+parser.add_argument("--delay", type=float, help="seconds before sampling (page: 0.8, image: 2)")
 parser.add_argument("--max-pss", type=int, help="optional exclusive total PSS limit in KiB")
 args = parser.parse_args()
+if args.delay is None:
+    # Image paints during the 1 s cursor fade renew the 500 ms cache timeout.
+    args.delay = 2.0 if args.kind == "image" else 0.8
 if args.samples < 1 or args.delay <= 0:
     parser.error("samples and delay must be positive")
 

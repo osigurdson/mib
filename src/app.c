@@ -35,6 +35,7 @@ void app_saved(void *context)
 void app_close(struct app *app)
 {
 	app_help_close(app);
+	app_clear_images(app);
 	media_close(app);
 	session_close(app);
 	app_pages_close(app);
@@ -343,6 +344,8 @@ void app_toast(struct app *app, const char *text)
 
 void app_tick(struct app *app)
 {
+	if (app->images_until && session_now() >= app->images_until)
+		app_clear_images(app);
 	media_tick(app);
 	if (app->beacon_at) { /* each frame of the fade */
 		if (session_now() >= app->beacon_at + APP_BEACON_MS)
@@ -360,6 +363,8 @@ uint64_t app_deadline(const struct app *app)
 {
 	uint64_t work = app->work_at, toast = app->toast_until;
 	uint64_t next = !work ? toast : !toast || work < toast ? work : toast;
+	if (app->images_until && (!next || app->images_until < next))
+		next = app->images_until;
 	if (app->beacon_at) {
 		uint64_t frame = session_now() + APP_FRAME_INTERVAL_MS;
 		if (app->redraw_at > session_now())

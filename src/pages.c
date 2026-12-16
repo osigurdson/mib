@@ -97,6 +97,7 @@ static void reset_view(struct app *app)
 	ed->message[0] = 0;
 	/* Positions cached for the previous document's text are no longer valid. */
 	app->markdown.valid = false;
+	app_clear_images(app);
 	app->media_scanned = false;
 	app->image_box = app->image_drag = app->image_hit = false;
 	app->context_menu = false;

@@ -23,6 +23,31 @@ static bool regular(HANDLE file, BY_HANDLE_FILE_INFORMATION *info)
 	return true;
 }
 
+bool platform_file_revision(const char *path, struct file_revision *revision)
+{
+	bool missing;
+	char error[128];
+	FILE *stream =
+		platform_file_open_read(path, &missing, error, sizeof(error));
+	if (!stream)
+		return false;
+	BY_HANDLE_FILE_INFORMATION info;
+	bool ok = GetFileInformationByHandle(
+		(HANDLE)_get_osfhandle(_fileno(stream)), &info);
+	fclose(stream);
+	if (!ok)
+		return false;
+	*revision = (struct file_revision){
+		info.dwVolumeSerialNumber,
+		((uint64_t)info.nFileIndexHigh << 32) | info.nFileIndexLow,
+		((uint64_t)info.nFileSizeHigh << 32) | info.nFileSizeLow,
+		((uint64_t)info.ftLastWriteTime.dwHighDateTime << 32) |
+			info.ftLastWriteTime.dwLowDateTime,
+		0
+	};
+	return true;
+}
+
 FILE *platform_file_open_read(const char *path, bool *missing, char *error,
 			      size_t error_size)
 {

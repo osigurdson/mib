@@ -1,7 +1,9 @@
 # Reduce image scrolling CPU use
 
 Start with a bounded cache of display-sized images in the shared software renderer.
-Keep the current frame rate, image quality, idle behavior and memory budget.
+Prioritize efficiency over image quality and scrolling responsiveness. Keep
+the idle behavior and memory budget. Test caching alone first so its effect
+is measurable.
 Consider a GPU implementation only if profiling still shows substantial rendering
 cost after this experiment.
 
@@ -21,8 +23,9 @@ OCR disabled. One initial run gave the following main-thread measurements.
 | Image scrolling, 600 motions | 393 | 9.99 | 357 |
 
 One logical CPU equals 1,000 millicores. Aim for **under 100 millicores**
-during image scrolling, with comparable frame counts and motion through the
-document. Treat this as an experimental target. Check medians and ranges.
+during image scrolling. Keep document motion comparable. For the cache-only
+experiment, also keep frame counts comparable. Treat this as an experimental
+target. Check medians and ranges.
 Keep text and typing costs near baseline and both idle phases free of redraws.
 
 Short battery readings were noisy enough to give negative differences.
@@ -82,6 +85,37 @@ Remove instrumentation or disable it for final benchmark runs.
   changes. Check memory after idle against the existing 1 MiB non-display
   PSS limit. Record peak cache usage separately.
 - Repeat the benchmarks. If the target is missed, profile the remaining work
-  before choosing another approach. A GPU prototype is worth considering if
-  scaling or compositing still dominates. Include texture uploads, driver
+  before choosing another approach. Test lower resolution, fewer redraws or
+  placeholders during rapid scrolling one at a time. Measure CPU savings,
+  frame counts and time to display the final image after scrolling stops.
+  Consider a GPU prototype if scaling or compositing still dominates.
+  Include texture uploads, driver
   memory and whole-machine power in that comparison.
+
+## Cache experiment results
+
+Three 600-motion runs on the same machine produced these main-thread results.
+The first two cached runs overlapped with builds or tests, so the exact
+speedup is uncertain. A separate instrumented run without builds also
+measured a median of 116 millicores across three samples.
+
+| Metric | Before | With cache |
+| --- | ---: | ---: |
+| Image scrolling, median millicores (range) | 309 (183–390) | 116 (54–131) |
+| Image scrolling, median CPU ms per key | 7.85 | 2.94 |
+| Image scrolling, median surface commits | 357 | 357 |
+| Text scrolling, median millicores | 44 | 25 |
+| Typing, median millicores | 13 | 8 |
+| Focused and background idle commits | 0 | 0 |
+
+The cache preserved image quality and expired 500 ms after the last image
+paint. Image memory samples at two seconds stayed below 1 MiB of non-display
+PSS. The previous 800 ms sample fell during the one-second cursor animation.
+Short battery readings were too noisy to establish a power saving.
+
+The instrumented image workload peaked at 4,097,640 cache bytes. Each run
+recorded 111 decodes, 327–336 hits and 105 evictions, including startup.
+Scaling and pixel conversion took 703–762 ms per run, decoding 358–386 ms,
+and painting image pixels 120–133 ms. The median missed the 100-millicore
+target. The next experiment should skip horizontal coordinate division when
+the source and display widths match, as they do for the benchmark images.

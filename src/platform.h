@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdint.h>
 
 struct app;
 /* Each build links exactly one window/event backend. Zero means clean exit. */
@@ -14,6 +15,11 @@ void platform_report(const char *text, bool error);
 void *platform_allocate_zeroed(size_t bytes);
 void platform_release(void *memory, size_t bytes);
 void platform_trim_heap(void);
+/* Identity and modification metadata for short-lived rendered image reuse. */
+struct file_revision {
+	uint64_t device, file, size, modified, nanos;
+};
+bool platform_file_revision(const char *path, struct file_revision *revision);
 /* Paths are UTF-8. Missing files are distinguished from errors; caller fclose's. */
 FILE *platform_file_open_read(const char *path, bool *missing, char *error,
 			      size_t error_size);

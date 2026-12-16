@@ -1,6 +1,8 @@
 #include "app.h"
 #include "markdown.h"
 #include "media.h"
+#include "platform.h"
+#include <stdlib.h>
 #include "render-internal.h"
 #include "session.h"
 #include <stdio.h>
@@ -528,6 +530,121 @@ int app_view_rows(struct app *app, size_t start)
 	int line = app->line_height ? app->line_height : 24;
 	return (app_view_height(app, start) + line - 1) / line;
 }
+/* Most recently painted first. A page change drops the entire list. */
+enum { IMAGE_BUDGET = 4 * 1024 * 1024, IMAGE_LIMIT = 16, IMAGE_IDLE_MS = 500 };
+struct cached_image {
+	struct cached_image *next;
+	struct file_revision revision;
+	char name[sizeof(((struct media_entry *)0)->name)];
+	int width, height;
+	size_t bytes;
+	bool opaque;
+	uint32_t pixels[];
+};
+
+static void discard_image(struct app *app, struct cached_image **link)
+{
+	struct cached_image *old = *link;
+	*link = old->next;
+	app->image_bytes -= old->bytes;
+	platform_release(old, old->bytes);
+}
+
+void app_clear_images(struct app *app)
+{
+	while (app->images)
+		discard_image(app, &app->images);
+	app->images_until = 0;
+}
+
+static uint32_t sample_pixel(const unsigned char *row, int col, int width,
+			     int source_width)
+{
+	const unsigned char *p =
+		row + 4 * (size_t)((int64_t)col * source_width / width);
+	return ((uint32_t)p[3] << 24) | ((uint32_t)p[0] << 16) |
+	       ((uint32_t)p[1] << 8) | p[2];
+}
+
+/* Return either a borrowed display image or a decoded original owned by the
+ * caller when caching is unavailable. */
+static bool image_for_paint(struct app *app, const struct media_entry *entry,
+			    int w, int h, struct image *source,
+			    const struct cached_image **cached)
+{
+	if (source->rgba)
+		return true;
+	if ((size_t)w >
+	    (IMAGE_BUDGET - sizeof(struct cached_image)) / sizeof(uint32_t) / h)
+		return media_pixels(app, entry, source);
+	char *path = session_path(app, entry->name);
+	struct file_revision rev;
+	bool valid = path && platform_file_revision(path, &rev);
+	free(path);
+	if (!valid)
+		return media_pixels(app, entry, source);
+
+	int count = 0;
+	for (struct cached_image **link = &app->images; *link;
+	     link = &(*link)->next) {
+		struct cached_image *item = *link;
+		++count;
+		if (item->width != w || item->height != h ||
+		    strcmp(item->name, entry->name) ||
+		    item->revision.device != rev.device ||
+		    item->revision.file != rev.file ||
+		    item->revision.modified != rev.modified ||
+		    item->revision.nanos != rev.nanos ||
+		    item->revision.size != rev.size)
+			continue;
+		*link = item->next;
+		item->next = app->images;
+		app->images = item;
+		*cached = item;
+		return true;
+	}
+	if (!media_pixels(app, entry, source))
+		return false;
+	size_t bytes =
+		sizeof(struct cached_image) + (size_t)w * h * sizeof(uint32_t);
+	while (count >= IMAGE_LIMIT ||
+	       app->image_bytes + bytes > IMAGE_BUDGET) {
+		struct cached_image **tail = &app->images;
+		while ((*tail)->next)
+			tail = &(*tail)->next;
+		discard_image(app, tail);
+		--count;
+	}
+	struct cached_image *item = platform_allocate_zeroed(bytes);
+	if (!item)
+		return true;
+	item->bytes = bytes;
+	item->width = w;
+	item->height = h;
+	item->revision = rev;
+	strcpy(item->name, entry->name);
+	item->opaque = true;
+	for (int row = 0; row < h; ++row) {
+		const unsigned char *src =
+			source->rgba +
+			4 * (size_t)((int64_t)row * source->height / h) *
+				source->width;
+		for (int col = 0; col < w; ++col) {
+			uint32_t pixel =
+				sample_pixel(src, col, w, source->width);
+			item->pixels[(size_t)row * w + col] = pixel;
+			if ((pixel >> 24) != 255)
+				item->opaque = false;
+		}
+	}
+	image_free(source);
+	item->next = app->images;
+	app->images = item;
+	app->image_bytes += bytes;
+	*cached = item;
+	return true;
+}
+
 static void draw_image(struct app *app, const struct media_entry *entry,
 		       uint32_t *pixels, int width, int height, int stride,
 		       int x, int y, int available_width, int available_height,
@@ -535,12 +652,13 @@ static void draw_image(struct app *app, const struct media_entry *entry,
 {
 	const struct palette *theme = colors(app);
 	struct image image = { 0 };
-	if (available_width < 1 || available_height < 1 ||
-	    !media_pixels(app, entry, &image))
+	if (available_width < 1 || available_height < 1)
 		return;
 	int w, h;
 	media_display_size(app, entry, available_width, &w, &h);
 	if (w < 1 || h < 1) {
+		if (!media_pixels(app, entry, &image))
+			return;
 		w = image.width;
 		h = image.height;
 		if (w > available_width) {
@@ -556,24 +674,42 @@ static void draw_image(struct app *app, const struct media_entry *entry,
 		w = 1;
 	if (h < 1)
 		h = 1;
+	const struct cached_image *cached = NULL;
+	if (!image_for_paint(app, entry, w, h, &image, &cached))
+		return;
+	if (app->images)
+		app->images_until = session_now() + IMAGE_IDLE_MS;
 	if (selected)
 		render_rectangle(pixels, width, height, stride, x - 3, y - 3,
 				 w + 6, h + 6, theme->link);
-	for (int row = 0; row < h && row + y < height; ++row)
-		for (int col = 0; col < w && col + x < width; ++col) {
-			if (row + y < 0 || col + x < 0)
-				continue;
-			const unsigned char *p =
+	int left = x < 0 ? -x : 0, right = w < width - x ? w : width - x;
+	for (int row = y < 0 ? -y : 0;
+	     left < right && row < h && row + y < height; ++row) {
+		uint32_t *dst =
+			pixels + (size_t)(row + y) * stride + (x + left);
+		if (cached) {
+			const uint32_t *src =
+				cached->pixels + (size_t)row * w + left;
+			if (cached->opaque)
+				memcpy(dst, src,
+				       (size_t)(right - left) * sizeof(*dst));
+			else
+				for (int i = 0; i < right - left; ++i)
+					dst[i] = render_blend(
+						dst[i], src[i] >> 24, src[i]);
+		} else {
+			const unsigned char *src =
 				image.rgba +
-				((size_t)((int64_t)row * image.height / h) *
-					 image.width +
-				 (size_t)((int64_t)col * image.width / w)) *
-					4;
-			uint32_t color = 0xff000000 | ((uint32_t)p[0] << 16) |
-					 ((uint32_t)p[1] << 8) | p[2];
-			size_t at = (size_t)(row + y) * stride + col + x;
-			pixels[at] = render_blend(pixels[at], p[3], color);
+				4 * (size_t)((int64_t)row * image.height / h) *
+					image.width;
+			for (int col = left; col < right; ++col) {
+				uint32_t pixel =
+					sample_pixel(src, col, w, image.width);
+				*dst = render_blend(*dst, pixel >> 24, pixel);
+				++dst;
+			}
 		}
+	}
 	media_highlight(app, entry, pixels, width, height, stride, x, y, w, h);
 	if (selected && media_at(app, app->editor.cursor) == entry) {
 		app->image_box = true;

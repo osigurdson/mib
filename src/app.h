@@ -63,6 +63,9 @@ struct app {
 	int context_x, context_y, context_choice;
 	enum app_title_action title_hover, title_pressed;
 	uint64_t work_at, redraw_at;
+	struct cached_image *images;
+	size_t image_bytes;
+	uint64_t images_until;
 	/* A short status bar notice from app_toast, shown until toast_until (session_now ms). */
 	char toast[256];
 	uint64_t toast_until;
@@ -183,6 +186,7 @@ void app_tick(struct app *app);
 uint64_t app_deadline(const struct app *app);
 /* The listed page under physical pixel (x, y) from the last paint, or -1; see navigator.c. */
 int navigator_page_at(const struct app *app, int x, int y);
+void app_clear_images(struct app *app);
 /* Top-down premultiplied ARGB8888 pixels; stride is in uint32_t pixels, not bytes. */
 bool app_paint(struct app *app, uint32_t *pixels, int width, int height,
 	       int stride);

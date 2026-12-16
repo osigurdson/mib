@@ -8,6 +8,17 @@
 #include <time.h>
 #include <unistd.h>
 
+bool platform_file_revision(const char *path, struct file_revision *revision)
+{
+	struct stat st;
+	if (stat(path, &st) || !S_ISREG(st.st_mode))
+		return false;
+	*revision = (struct file_revision){ st.st_dev, st.st_ino, st.st_size,
+					    st.st_mtim.tv_sec,
+					    st.st_mtim.tv_nsec };
+	return true;
+}
+
 FILE *platform_file_open_read(const char *path, bool *missing, char *error,
 			      size_t error_size)
 {
