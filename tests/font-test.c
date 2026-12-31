@@ -27,8 +27,8 @@ static void test_coverage(void)
 static void test_heights(struct tiny_font *font)
 {
 	assert(tiny_font_set_size(font, 14 * 64));
-	const struct tiny_glyph *capital = tiny_font_glyph(font, 'H');
-	const struct tiny_glyph *small = tiny_font_glyph(font, 'z');
+	const struct tiny_glyph *capital = tiny_font_glyph(font, 'H', false);
+	const struct tiny_glyph *small = tiny_font_glyph(font, 'z', false);
 	assert(capital && capital->top == 10);
 	assert(small && small->top == 8);
 	/* A flat stroke covers a full pixel at the very top. */
@@ -44,9 +44,40 @@ static void test_heights(struct tiny_font *font)
 	assert(fit_y(&arrow, font->capitals) == font->capitals * scale);
 }
 
+static int top_ink(const struct tiny_glyph *glyph)
+{
+	int ink = 0;
+	for (int x = 0; x < glyph->width; x++)
+		ink += glyph->alpha[x];
+	return ink;
+}
+
+static void test_bold(void)
+{
+	struct tiny_font *font = tiny_font_open();
+	assert(font);
+	for (int scale = 1; scale <= 2; scale++) {
+		assert(tiny_font_set_size(font, 14 * 64 * scale));
+		const struct tiny_glyph *regular =
+			tiny_font_glyph(font, 'H', false);
+		const struct tiny_glyph *bold =
+			tiny_font_glyph(font, 'H', true);
+		assert(regular && bold && regular != bold);
+		assert(regular->top == bold->top &&
+		       regular->height == bold->height);
+		/* Two stems, each gaining 0.49 pixels at 14 px. */
+		int extra = top_ink(bold) - top_ink(regular);
+		assert(abs(extra - 250 * scale) <= 3);
+		assert(tiny_font_glyph(font, 'H', false) == regular);
+		assert(tiny_font_glyph(font, 'H', true) == bold);
+	}
+	tiny_font_close(font);
+}
+
 int main(void)
 {
 	test_coverage();
+	test_bold();
 	assert(valid_font(font_data, sizeof(font_data)));
 	for (size_t length = 0; length < sizeof(font_data); ++length)
 		assert(!valid_font(font_data, length));
@@ -78,13 +109,13 @@ int main(void)
 	assert(!tiny_font_set_size(font, 128 * 64 + 1));
 	/* Alternating heading/body sizes shares the same bounded cache. */
 	assert(tiny_font_set_size(font, 18 * 64));
-	const struct tiny_glyph *small = tiny_font_glyph(font, 'A');
+	const struct tiny_glyph *small = tiny_font_glyph(font, 'A', false);
 	int small_width = small->width;
 	assert(tiny_font_set_size(font, 36 * 64));
-	const struct tiny_glyph *large = tiny_font_glyph(font, 'A');
+	const struct tiny_glyph *large = tiny_font_glyph(font, 'A', false);
 	assert(large != small && large->width > small_width);
 	assert(tiny_font_set_size(font, 18 * 64));
-	assert(tiny_font_glyph(font, 'A') == small && font->count == 2);
+	assert(tiny_font_glyph(font, 'A', false) == small && font->count == 2);
 	struct tiny_font_metrics measured = tiny_font_metrics_at(18 * 64);
 	struct tiny_font_metrics current = tiny_font_metrics(font);
 	assert(measured.advance == current.advance &&
@@ -94,28 +125,33 @@ int main(void)
 				   36 * 64, 128 * 64 };
 	for (unsigned s = 0; s < sizeof(sizes) / sizeof(sizes[0]); ++s) {
 		assert(tiny_font_set_size(font, sizes[s]));
-		for (unsigned i = 0; i < u16(font_data + 14); ++i) {
-			uint32_t cp = u16(font_data + HEADER_BYTES +
-					  i * RECORD_BYTES);
-			const struct tiny_glyph *glyph =
-				tiny_font_glyph(font, cp);
-			if (!glyph)
-				fprintf(stderr, "Failed U+%04X size %u\n", cp,
-					sizes[s]);
-			assert(glyph);
-			assert(glyph->width <= MAX_DIMENSION &&
-			       glyph->height <= MAX_DIMENSION);
-			assert(font->used <= CACHE_BYTES &&
-			       font->count <= CACHE_SLOTS);
-			assert(tiny_font_glyph(font, cp) == glyph);
+		for (int bold = 0; bold <= 1; ++bold) {
+			for (unsigned i = 0; i < u16(font_data + 14); ++i) {
+				uint32_t cp = u16(font_data + HEADER_BYTES +
+						  i * RECORD_BYTES);
+				const struct tiny_glyph *glyph =
+					tiny_font_glyph(font, cp, bold);
+				if (!glyph)
+					fprintf(stderr,
+						"Failed U+%04X size %u\n", cp,
+						sizes[s]);
+				assert(glyph);
+				assert(glyph->width <= MAX_DIMENSION &&
+				       glyph->height <= MAX_DIMENSION);
+				assert(font->used <= CACHE_BYTES &&
+				       font->count <= CACHE_SLOTS);
+				assert(tiny_font_glyph(font, cp, bold) ==
+				       glyph);
+			}
 		}
 		tiny_font_end_frame(font);
 		assert(!font->workspace);
 	}
 	assert(tiny_font_set_size(font, 27 * 64));
-	const struct tiny_glyph *replacement = tiny_font_glyph(font, 0xfffd);
-	assert(tiny_font_glyph(font, 0x1f600) == replacement);
-	const struct tiny_glyph *o = tiny_font_glyph(font, 'O');
+	const struct tiny_glyph *replacement =
+		tiny_font_glyph(font, 0xfffd, false);
+	assert(tiny_font_glyph(font, 0x1f600, false) == replacement);
+	const struct tiny_glyph *o = tiny_font_glyph(font, 'O', false);
 	assert(o && o->width > 4 && o->height > 4);
 	assert(o->alpha[(o->height / 2) * o->width + o->width / 2] ==
 	       0); /* A counter, not a solid polygon. */

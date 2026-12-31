@@ -28,7 +28,7 @@ int main(void)
 	int x = 20;
 	for (size_t i = 0; text[i]; ++i) {
 		const struct tiny_glyph *g =
-			tiny_font_glyph(font, (unsigned char)text[i]);
+			tiny_font_glyph(font, (unsigned char)text[i], false);
 		assert(g);
 		for (int row = 0; row < g->height; ++row)
 			for (int col = 0; col < g->width; ++col) {

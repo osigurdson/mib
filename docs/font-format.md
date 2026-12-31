@@ -68,7 +68,7 @@ computes bounds from endpoints and control points on each cache miss.
 
 The renderer accepts physical em sizes in 26.6 pixel units, from 1 through 128
 pixels. For example, 18 logical pixels at 125% becomes **22.5 physical pixels**.
-The cache keys glyphs by code point and physical size. Each size is
+The cache keys glyphs by code point, physical size and weight. Each size is
 rasterized from the outline. Monospace advance rounds to the nearest
 physical pixel for every cell; baseline and line height come from the vertical
 metrics. This preserves the editor's integer-cell layout and `paint` API.
@@ -80,6 +80,9 @@ above the capitals move with them. Descenders, horizontal positions and
 spacing stay unchanged. If both heights round to the same row, the renderer
 keeps the original scale. Arrows, box drawing and icons skip this adjustment.
 
+Bold extends the right edge of each stem by 3.5% of the physical em size.
+The renderer draws the resulting bitmap once at the regular cell advance.
+
 Quadratics are split into up to 64 segments targeting a maximum midpoint
 deviation of 1/16 physical pixel. Each segment contributes signed area to
 the pixels it crosses. A running sum along each row gives coverage, which
@@ -88,7 +91,7 @@ All glyphs share the same pixel-grid origin and baseline.
 
 Allocations are bounded and independent of document length:
 
-- A 48 KiB alpha arena and 64 metadata entries; a full arena or table flushes
+- A 48 KiB alpha arena and 128 metadata entries; a full arena or table flushes
   the cache, without growing it. Headings and body text share the cache.
 - A temporary workspace of about 194 KiB for coverage cells, allocated
   as dedicated pages on the first nonempty cache miss and released after the frame

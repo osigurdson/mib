@@ -5,7 +5,7 @@
 #include "font-data.h"
 
 /* Deliberately fixed bounds: no per-glyph malloc, growing arrays, or font VM. */
-#define CACHE_SLOTS 64
+#define CACHE_SLOTS 128
 #define CACHE_BYTES (48 * 1024)
 #define MAX_DIMENSION 256
 #define MAX_COMMANDS 1024
@@ -15,11 +15,13 @@
 
 struct workspace {
 	int width, height;
+	float bolder; /* Extra stem width in pixels. */
 	/* One cell per alpha byte plus two for right-edge spill per row. */
 	float cells[CACHE_BYTES + 2 * MAX_DIMENSION];
 };
 struct entry {
-	uint32_t codepoint, pixels64;
+	uint16_t codepoint, pixels64;
+	bool bold;
 	struct tiny_glyph glyph;
 };
 struct tiny_font {
@@ -282,6 +284,9 @@ static void edge(struct workspace *work, float x0, float y0, float x1, float y1)
 		float x = x0, y = y0;
 		x0 = x1, y0 = y1, x1 = x, y1 = y;
 		sign = -1;
+	} else {
+		/* In this TrueType font, downward edges bound the ink on the right. */
+		x0 += work->bolder;
 	}
 	if (y0 < 0) {
 		x0 -= y0 * slope;
@@ -458,7 +463,8 @@ static void resolve(struct workspace *work, uint8_t *alpha)
 	}
 }
 
-const struct tiny_glyph *tiny_font_glyph(struct tiny_font *font, uint32_t cp)
+const struct tiny_glyph *tiny_font_glyph(struct tiny_font *font, uint32_t cp,
+					 bool bold)
 {
 	if (!font || !font->pixels64)
 		return NULL;
@@ -470,7 +476,8 @@ const struct tiny_glyph *tiny_font_glyph(struct tiny_font *font, uint32_t cp)
 	cp = u16(record);
 	for (unsigned i = 0; i < font->count; ++i)
 		if (font->entries[i].codepoint == cp &&
-		    font->entries[i].pixels64 == font->pixels64)
+		    font->entries[i].pixels64 == font->pixels64 &&
+		    font->entries[i].bold == bold)
 			return &font->entries[i].glyph;
 	float scale = (float)font->pixels64 / (64 * u16(font_data + 4));
 	struct outline outline;
@@ -480,7 +487,9 @@ const struct tiny_glyph *tiny_font_glyph(struct tiny_font *font, uint32_t cp)
 	struct fit fit = fit_of(font, cp, scale);
 	int left = floor_int(box.left * scale);
 	int top = ceil_int(fit_y(&fit, box.top));
-	int width = ceil_int(box.right * scale) - left;
+	/* JetBrains Mono Bold adds about 3.5% of an em to a stem. */
+	float bolder = bold ? font->pixels64 * (0.035f / 64) : 0;
+	int width = ceil_int(box.right * scale + bolder) - left;
 	int height = top - floor_int(fit_y(&fit, box.bottom));
 	if (width < 0 || height < 0 || width > MAX_DIMENSION ||
 	    height > MAX_DIMENSION)
@@ -502,13 +511,14 @@ const struct tiny_glyph *tiny_font_glyph(struct tiny_font *font, uint32_t cp)
 		}
 		font->workspace->width = width;
 		font->workspace->height = height;
+		font->workspace->bolder = bolder;
 		flatten(outline, font->workspace, &fit, left, top);
 		resolve(font->workspace, alpha);
 	}
 	struct entry *entry = &font->entries[font->count++];
-	*entry = (struct entry){ cp,
-				 font->pixels64,
-				 { width, height, left, top, alpha } };
+	*entry = (struct entry){
+		cp, font->pixels64, bold, { width, height, left, top, alpha }
+	};
 	font->used += bytes;
 	return &entry->glyph;
 }

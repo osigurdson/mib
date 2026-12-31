@@ -88,14 +88,15 @@ static bool styled_glyph(struct app *app, uint32_t *pixels, int width,
 			 int baseline, int clip_bottom, uint32_t color,
 			 unsigned style)
 {
-	const struct tiny_glyph *bitmap = tiny_font_glyph(app->font, cp);
+	const struct tiny_glyph *bitmap =
+		tiny_font_glyph(app->font, cp, style & MD_BOLD);
 	if (!bitmap)
 		return false;
 	for (int row = 0; row < bitmap->height; ++row) {
 		int y = baseline - bitmap->top + row;
 		if (y < 0 || y >= height || y >= clip_bottom)
 			continue;
-		/* Shear the cached regular glyph; no additional font or bitmap cache. */
+		/* Shear the cached glyph; no additional font or bitmap cache. */
 		int slant = style & MD_ITALIC ? (bitmap->top - row) / 4 : 0;
 		const unsigned char *coverage =
 			bitmap->alpha + (size_t)row * bitmap->width;
@@ -796,6 +797,8 @@ static bool draw_table(struct app *app, struct md_cache *cache,
 				uint32_t cp = editor_codepoint(app->editor.text,
 							       next, &p);
 				unsigned style = markdown_style(cache, at);
+				if (cache->table.header)
+					style |= MD_BOLD;
 				if (style & MD_HIDE)
 					continue;
 				int x = app->text_x + (int)i * column_width +
@@ -839,13 +842,6 @@ static bool draw_table(struct app *app, struct md_cache *cache,
 							  height, stride, cp, x,
 							  top + ascender, limit,
 							  color, style))
-						return false;
-					if ((cache->table.header ||
-					     (style & MD_BOLD)) &&
-					    !styled_glyph(app, pixels, width,
-							  height, stride, cp,
-							  x + 1, top + ascender,
-							  limit, color, style))
 						return false;
 					if (style & (MD_DONE | MD_STRIKE))
 						render_rectangle(
@@ -1292,12 +1288,6 @@ static bool paint(struct app *app, uint32_t *pixels, int width, int height,
 					cp = '?';
 				if (!styled_glyph(app, pixels, width, height,
 						  stride, cp, x,
-						  text_y + text_ascender,
-						  status_y, color, style))
-					return false;
-				if ((style & MD_BOLD) &&
-				    !styled_glyph(app, pixels, width, height,
-						  stride, cp, x + 1,
 						  text_y + text_ascender,
 						  status_y, color, style))
 					return false;

@@ -21,7 +21,7 @@ struct tiny_font_metrics tiny_font_metrics(const struct tiny_font *font);
 struct tiny_font_metrics tiny_font_metrics_at(unsigned pixels64);
 /* Bitmap remains valid until a cache flush or close. */
 const struct tiny_glyph *tiny_font_glyph(struct tiny_font *font,
-					 uint32_t codepoint);
+					 uint32_t codepoint, bool bold);
 /* Release temporary flattening/scanline workspace, retaining cached glyphs. */
 void tiny_font_end_frame(struct tiny_font *font);
 #endif
