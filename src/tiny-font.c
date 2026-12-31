@@ -21,7 +21,7 @@ struct workspace {
 };
 struct entry {
 	uint16_t codepoint, pixels64;
-	bool bold;
+	uint8_t style;
 	struct tiny_glyph glyph;
 };
 struct tiny_font {
@@ -387,7 +387,7 @@ static int top_of(uint32_t cp)
 /* From font units to pixels. Going up, small letters and capitals are stretched
  * a little to end on a whole pixel, so that their tops are sharp. */
 struct fit {
-	float scale;
+	float scale, slant;
 	int x_height, capitals; /* in font units, or 0 to leave it alone */
 	int x_pixels, capital_pixels;
 };
@@ -429,15 +429,18 @@ static void flatten(struct outline o, struct workspace *work,
 	for (enum command c; (c = next_command(&o)) != DONE;) {
 		float px = start_x, py = start_y;
 		if (c != CLOSE) {
-			px = o.x * fit->scale - left;
-			py = top - fit_y(fit, o.y);
+			float height = fit_y(fit, o.y);
+			px = o.x * fit->scale + height * fit->slant - left;
+			py = top - height;
 		}
 		if (c == MOVE) {
 			start_x = px;
 			start_y = py;
 		} else if (c == CURVE) {
-			quadratic(work, x, y, o.control_x * fit->scale - left,
-				  top - fit_y(fit, o.control_y), px, py);
+			float height = fit_y(fit, o.control_y);
+			float cx =
+				o.control_x * fit->scale + height * fit->slant;
+			quadratic(work, x, y, cx - left, top - height, px, py);
 		} else {
 			edge(work, x, y, px, py);
 		}
@@ -464,7 +467,7 @@ static void resolve(struct workspace *work, uint8_t *alpha)
 }
 
 const struct tiny_glyph *tiny_font_glyph(struct tiny_font *font, uint32_t cp,
-					 bool bold)
+					 unsigned style)
 {
 	if (!font || !font->pixels64)
 		return NULL;
@@ -477,7 +480,7 @@ const struct tiny_glyph *tiny_font_glyph(struct tiny_font *font, uint32_t cp,
 	for (unsigned i = 0; i < font->count; ++i)
 		if (font->entries[i].codepoint == cp &&
 		    font->entries[i].pixels64 == font->pixels64 &&
-		    font->entries[i].bold == bold)
+		    font->entries[i].style == style)
 			return &font->entries[i].glyph;
 	float scale = (float)font->pixels64 / (64 * u16(font_data + 4));
 	struct outline outline;
@@ -485,12 +488,16 @@ const struct tiny_glyph *tiny_font_glyph(struct tiny_font *font, uint32_t cp,
 		return NULL;
 	struct box box = bounds_of(outline);
 	struct fit fit = fit_of(font, cp, scale);
-	int left = floor_int(box.left * scale);
-	int top = ceil_int(fit_y(&fit, box.top));
+	fit.slant = style & TINY_ITALIC ? 0.25f : 0;
+	/* Shear around the baseline, including descenders to the left. */
+	float bottom = fit_y(&fit, box.bottom), upper = fit_y(&fit, box.top);
+	int left = floor_int(box.left * scale + bottom * fit.slant);
+	int top = ceil_int(upper);
 	/* JetBrains Mono Bold adds about 3.5% of an em to a stem. */
-	float bolder = bold ? font->pixels64 * (0.035f / 64) : 0;
-	int width = ceil_int(box.right * scale + bolder) - left;
-	int height = top - floor_int(fit_y(&fit, box.bottom));
+	float bolder = style & TINY_BOLD ? font->pixels64 * (0.035f / 64) : 0;
+	int width =
+		ceil_int(box.right * scale + upper * fit.slant + bolder) - left;
+	int height = top - floor_int(bottom);
 	if (width < 0 || height < 0 || width > MAX_DIMENSION ||
 	    height > MAX_DIMENSION)
 		return NULL;
@@ -517,7 +524,7 @@ const struct tiny_glyph *tiny_font_glyph(struct tiny_font *font, uint32_t cp,
 	}
 	struct entry *entry = &font->entries[font->count++];
 	*entry = (struct entry){
-		cp, font->pixels64, bold, { width, height, left, top, alpha }
+		cp, font->pixels64, style, { width, height, left, top, alpha }
 	};
 	font->used += bytes;
 	return &entry->glyph;

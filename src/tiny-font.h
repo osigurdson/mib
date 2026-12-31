@@ -19,9 +19,10 @@ bool tiny_font_set_size(struct tiny_font *font, unsigned pixels64);
 struct tiny_font_metrics tiny_font_metrics(const struct tiny_font *font);
 /* Measure another size without changing the active raster size or cache. */
 struct tiny_font_metrics tiny_font_metrics_at(unsigned pixels64);
+enum tiny_font_style { TINY_REGULAR = 0, TINY_BOLD = 1, TINY_ITALIC = 2 };
 /* Bitmap remains valid until a cache flush or close. */
 const struct tiny_glyph *tiny_font_glyph(struct tiny_font *font,
-					 uint32_t codepoint, bool bold);
+					 uint32_t codepoint, unsigned style);
 /* Release temporary flattening/scanline workspace, retaining cached glyphs. */
 void tiny_font_end_frame(struct tiny_font *font);
 #endif

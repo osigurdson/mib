@@ -81,7 +81,7 @@ int main(int argc, char **argv)
 					face->glyph->bitmap.buffer;
 #else
 				const struct tiny_glyph *glyph =
-					tiny_font_glyph(font, cp, false);
+					tiny_font_glyph(font, cp, TINY_REGULAR);
 				if (!glyph)
 					return 1;
 				int width = glyph->width,

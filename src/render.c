@@ -88,20 +88,19 @@ static bool styled_glyph(struct app *app, uint32_t *pixels, int width,
 			 int baseline, int clip_bottom, uint32_t color,
 			 unsigned style)
 {
-	const struct tiny_glyph *bitmap =
-		tiny_font_glyph(app->font, cp, style & MD_BOLD);
+	unsigned face = (style & MD_BOLD ? TINY_BOLD : 0) |
+			(style & MD_ITALIC ? TINY_ITALIC : 0);
+	const struct tiny_glyph *bitmap = tiny_font_glyph(app->font, cp, face);
 	if (!bitmap)
 		return false;
 	for (int row = 0; row < bitmap->height; ++row) {
 		int y = baseline - bitmap->top + row;
 		if (y < 0 || y >= height || y >= clip_bottom)
 			continue;
-		/* Shear the cached glyph; no additional font or bitmap cache. */
-		int slant = style & MD_ITALIC ? (bitmap->top - row) / 4 : 0;
 		const unsigned char *coverage =
 			bitmap->alpha + (size_t)row * bitmap->width;
 		for (int col = 0; col < bitmap->width; ++col) {
-			int px = x + bitmap->left + col + slant;
+			int px = x + bitmap->left + col;
 			if (px < 0 || px >= width || !coverage[col])
 				continue;
 			size_t offset = (size_t)y * (size_t)stride + (size_t)px;

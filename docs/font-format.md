@@ -68,7 +68,7 @@ computes bounds from endpoints and control points on each cache miss.
 
 The renderer accepts physical em sizes in 26.6 pixel units, from 1 through 128
 pixels. For example, 18 logical pixels at 125% becomes **22.5 physical pixels**.
-The cache keys glyphs by code point, physical size and weight. Each size is
+The cache keys glyphs by code point, physical size, weight and slant. Each size is
 rasterized from the outline. Monospace advance rounds to the nearest
 physical pixel for every cell; baseline and line height come from the vertical
 metrics. This preserves the editor's integer-cell layout and `paint` API.
@@ -82,6 +82,10 @@ keeps the original scale. Arrows, box drawing and icons skip this adjustment.
 
 Bold extends the right edge of each stem by 3.5% of the physical em size.
 The renderer draws the resulting bitmap once at the regular cell advance.
+
+Italics move each outline point and quadratic control point to the right
+by a quarter of its fitted height above the baseline. Descenders move left.
+The bitmap bounds include both shifts. The cell advance stays the same.
 
 Quadratics are split into up to 64 segments targeting a maximum midpoint
 deviation of 1/16 physical pixel. Each segment contributes signed area to
