@@ -24,6 +24,26 @@ static void test_coverage(void)
 	free(work);
 }
 
+static void test_heights(struct tiny_font *font)
+{
+	assert(tiny_font_set_size(font, 14 * 64));
+	const struct tiny_glyph *capital = tiny_font_glyph(font, 'H');
+	const struct tiny_glyph *small = tiny_font_glyph(font, 'z');
+	assert(capital && capital->top == 10);
+	assert(small && small->top == 8);
+	/* A flat stroke covers a full pixel at the very top. */
+	assert(memchr(capital->alpha, 255, capital->width));
+	assert(memchr(small->alpha, 255, small->width));
+
+	float scale = 14.0f / u16(font_data + 4);
+	struct fit fit = fit_of(font, 'x', scale);
+	assert(fit_y(&fit, font->x_height) == small->top);
+	assert(fit_y(&fit, font->capitals) == capital->top);
+	assert(fit_y(&fit, -100) == -100 * scale);
+	struct fit arrow = fit_of(font, 0x2190, scale);
+	assert(fit_y(&arrow, font->capitals) == font->capitals * scale);
+}
+
 int main(void)
 {
 	test_coverage();
@@ -107,6 +127,7 @@ int main(void)
 	struct tiny_font_metrics metrics = tiny_font_metrics(font);
 	assert(metrics.advance == 16 && metrics.ascender > 0 &&
 	       metrics.descender < 0);
+	test_heights(font);
 	tiny_font_close(font);
 	puts("TVF3 validation, all subset glyphs/sizes, cache bounds, winding, and antialiasing passed");
 }

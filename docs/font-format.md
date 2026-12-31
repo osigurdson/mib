@@ -68,21 +68,28 @@ computes bounds from endpoints and control points on each cache miss.
 
 The renderer accepts physical em sizes in 26.6 pixel units, from 1 through 128
 pixels. For example, 18 logical pixels at 125% becomes **22.5 physical pixels**.
-It invalidates the old size's cache and rasterizes new outlines; it never
-resizes a previously rasterized bitmap. Monospace advance rounds to the nearest
+The cache keys glyphs by code point and physical size. Each size is
+rasterized from the outline. Monospace advance rounds to the nearest
 physical pixel for every cell; baseline and line height come from the vertical
 metrics. This preserves the editor's integer-cell layout and `paint` API.
+
+At startup the renderer measures the tops of `x` and `H`. At each size it
+rounds those heights to the nearest pixel, interpolating vertically from
+the baseline to the x-height and from there to the capital height. Points
+above the capitals move with them. Descenders, horizontal positions and
+spacing stay unchanged. If both heights round to the same row, the renderer
+keeps the original scale. Arrows, box drawing and icons skip this adjustment.
 
 Quadratics are split into up to 64 segments targeting a maximum midpoint
 deviation of 1/16 physical pixel. Each segment contributes signed area to
 the pixels it crosses. A running sum along each row gives coverage, which
-is rounded to 8-bit alpha. There is no hinting or LCD/subpixel rendering.
+is rounded to 8-bit alpha. There is no LCD/subpixel rendering.
 All glyphs share the same pixel-grid origin and baseline.
 
 Allocations are bounded and independent of document length:
 
 - A 48 KiB alpha arena and 64 metadata entries; a full arena or table flushes
-  the cache, without growing it. Only the current physical size is cached.
+  the cache, without growing it. Headings and body text share the cache.
 - A temporary workspace of about 194 KiB for coverage cells, allocated
   as dedicated pages on the first nonempty cache miss and released after the frame
   (`mmap`/`munmap` on Linux, `VirtualAlloc`/`VirtualFree` on Windows).
@@ -91,8 +98,8 @@ Allocations are bounded and independent of document length:
 - No per-glyph malloc, unbounded recursion, persistent raster scratch space,
   or system-font discovery.
 
-Cached bitmap pointers last until a cache flush, size change, or font close;
-the editor consumes them immediately. Unknown codepoints map to the bundled
+Cached bitmap pointers last until a cache flush or font close.
+The editor consumes them immediately. Unknown codepoints map to the bundled
 U+FFFD replacement glyph. This changes display only; file bytes are preserved.
 
 ## Supported codepoints

@@ -24,6 +24,7 @@ struct entry {
 };
 struct tiny_font {
 	unsigned pixels64, count, used;
+	int x_height, capitals; /* design units */
 	struct workspace *workspace;
 	struct entry entries[CACHE_SLOTS];
 	uint8_t cache[CACHE_BYTES];
@@ -188,11 +189,20 @@ static bool valid_font(const unsigned char *data, size_t size)
 	return at == u32(data + 20);
 }
 
+static int top_of(uint32_t cp);
+
 struct tiny_font *tiny_font_open(void)
 {
 	if (!valid_font(font_data, sizeof(font_data)))
 		return NULL;
-	return platform_allocate_zeroed(sizeof(struct tiny_font));
+	struct tiny_font *font = platform_allocate_zeroed(sizeof(*font));
+	if (font) {
+		font->x_height = top_of('x');
+		font->capitals = top_of('H');
+		if (font->x_height <= 0 || font->capitals <= font->x_height)
+			font->x_height = font->capitals = 0;
+	}
+	return font;
 }
 
 void tiny_font_end_frame(struct tiny_font *font)
@@ -353,22 +363,76 @@ static struct box bounds_of(struct outline o)
 	return b.left <= b.right ? b : (struct box){ 0 };
 }
 
-static void flatten(struct outline o, struct workspace *work, float scale,
-		    int left, int top)
+static bool outline_of(struct outline *outline, const unsigned char *record)
+{
+	size_t outlines =
+		HEADER_BYTES + (size_t)u16(font_data + 14) * RECORD_BYTES;
+	return open_outline(outline, font_data, sizeof(font_data),
+			    outlines + u16(record + 2));
+}
+
+static int top_of(uint32_t cp)
+{
+	const unsigned char *record = lookup(cp);
+	struct outline outline;
+	return record && outline_of(&outline, record) ? bounds_of(outline).top :
+							0;
+}
+
+/* From font units to pixels. Going up, small letters and capitals are stretched
+ * a little to end on a whole pixel, so that their tops are sharp. */
+struct fit {
+	float scale;
+	int x_height, capitals; /* in font units, or 0 to leave it alone */
+	int x_pixels, capital_pixels;
+};
+
+static struct fit fit_of(const struct tiny_font *font, uint32_t cp, float scale)
+{
+	struct fit fit = { .scale = scale };
+	/* Arrows, box drawing and icons keep their shape. */
+	if (cp < 0x2190) {
+		fit.x_height = font->x_height;
+		fit.capitals = font->capitals;
+		fit.x_pixels = (int)(fit.x_height * scale + 0.5f);
+		fit.capital_pixels = (int)(fit.capitals * scale + 0.5f);
+		/* At very small sizes the two tops may round to the same row. */
+		if (fit.capital_pixels == fit.x_pixels)
+			fit.x_height = 0;
+	}
+	return fit;
+}
+
+static float fit_y(const struct fit *fit, int y)
+{
+	if (y <= 0 || !fit->x_height)
+		return y * fit->scale;
+	if (y <= fit->x_height)
+		return (float)(y * fit->x_pixels) / fit->x_height;
+	if (y <= fit->capitals)
+		return fit->x_pixels +
+		       (float)((y - fit->x_height) *
+			       (fit->capital_pixels - fit->x_pixels)) /
+			       (fit->capitals - fit->x_height);
+	return fit->capital_pixels + (y - fit->capitals) * fit->scale;
+}
+
+static void flatten(struct outline o, struct workspace *work,
+		    const struct fit *fit, int left, int top)
 {
 	float x = 0, y = 0, start_x = 0, start_y = 0;
 	for (enum command c; (c = next_command(&o)) != DONE;) {
 		float px = start_x, py = start_y;
 		if (c != CLOSE) {
-			px = o.x * scale - left;
-			py = top - o.y * scale;
+			px = o.x * fit->scale - left;
+			py = top - fit_y(fit, o.y);
 		}
 		if (c == MOVE) {
 			start_x = px;
 			start_y = py;
 		} else if (c == CURVE) {
-			quadratic(work, x, y, o.control_x * scale - left,
-				  top - o.control_y * scale, px, py);
+			quadratic(work, x, y, o.control_x * fit->scale - left,
+				  top - fit_y(fit, o.control_y), px, py);
 		} else {
 			edge(work, x, y, px, py);
 		}
@@ -409,16 +473,15 @@ const struct tiny_glyph *tiny_font_glyph(struct tiny_font *font, uint32_t cp)
 		    font->entries[i].pixels64 == font->pixels64)
 			return &font->entries[i].glyph;
 	float scale = (float)font->pixels64 / (64 * u16(font_data + 4));
-	size_t outlines =
-		HEADER_BYTES + (size_t)u16(font_data + 14) * RECORD_BYTES;
 	struct outline outline;
-	if (!open_outline(&outline, font_data, sizeof(font_data),
-			  outlines + u16(record + 2)))
+	if (!outline_of(&outline, record))
 		return NULL;
 	struct box box = bounds_of(outline);
-	int left = floor_int(box.left * scale), top = ceil_int(box.top * scale);
+	struct fit fit = fit_of(font, cp, scale);
+	int left = floor_int(box.left * scale);
+	int top = ceil_int(fit_y(&fit, box.top));
 	int width = ceil_int(box.right * scale) - left;
-	int height = top - floor_int(box.bottom * scale);
+	int height = top - floor_int(fit_y(&fit, box.bottom));
 	if (width < 0 || height < 0 || width > MAX_DIMENSION ||
 	    height > MAX_DIMENSION)
 		return NULL;
@@ -439,7 +502,7 @@ const struct tiny_glyph *tiny_font_glyph(struct tiny_font *font, uint32_t cp)
 		}
 		font->workspace->width = width;
 		font->workspace->height = height;
-		flatten(outline, font->workspace, scale, left, top);
+		flatten(outline, font->workspace, &fit, left, top);
 		resolve(font->workspace, alpha);
 	}
 	struct entry *entry = &font->entries[font->count++];
