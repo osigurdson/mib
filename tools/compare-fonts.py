@@ -14,11 +14,11 @@ with tempfile.TemporaryDirectory(prefix="tiny-font-comparison-") as temp:
     temp = Path(temp)
     cflags = shlex.split(subprocess.check_output(["pkg-config", "--cflags", "freetype2"], text=True))
     libs = shlex.split(subprocess.check_output(["pkg-config", "--libs", "freetype2"], text=True))
-    subprocess.run(["cc", "-Os", "-std=c11", "-DFONT_REFERENCE_FREETYPE", *cflags, "-Isrc",
-                    "tools/font-preview.c", "src/editor.c", "src/platform/linux/files.c", "-o", str(temp / "reference"), *libs],
+    subprocess.run(["cc", "-Os", "-std=c11", "-DFONT_REFERENCE_FREETYPE", *cflags, "-Isrc", "-I.build/linux/generated",
+                    "tools/font-preview.c", "src/editor.c", "src/keys.c", "src/ex.c", "src/history.c", "src/substitute.c", "src/platform/linux/files.c", "-o", str(temp / "reference"), *libs],
                    cwd=root, check=True)
     subprocess.run([str(temp / "reference"), str(temp / "reference.ppm")], cwd=root, check=True)
-    subprocess.run([str(root / "font-preview"), str(temp / "custom.ppm")], cwd=root, check=True)
+    subprocess.run([str(root / ".build/linux/tools/font-preview"), str(temp / "custom.ppm")], cwd=root, check=True)
     reference = Image.open(temp / "reference.ppm").copy()
     custom = Image.open(temp / "custom.ppm").copy()
 
@@ -35,7 +35,7 @@ for (start,end), label in zip(bands,labels):
     h = end-start
     draw.text((12,y+3), label, fill="#8fbcbb",font=label_font)
     draw.text((12,y+38), "FreeType", fill="#e5edf5",font=label_font)
-    draw.text((12,y+38+h), "Custom 8x8", fill="#e5edf5",font=label_font)
+    draw.text((12,y+38+h), "mib", fill="#e5edf5",font=label_font)
     comparison.paste(reference.crop((0,start,reference.width,end)),(170,y+26))
     comparison.paste(custom.crop((0,start,custom.width,end)),(170,y+26+h))
     y += 2*h+36

@@ -7,23 +7,14 @@
 /* Deliberately fixed bounds: no per-glyph malloc, growing arrays, or font VM. */
 #define CACHE_SLOTS 64
 #define CACHE_BYTES (48 * 1024)
-#define MAX_EDGES 2048
 #define MAX_DIMENSION 256
-#define SAMPLES 8
 #define RECORD_BYTES 20
 #define HEADER_BYTES 32
 
-struct edge {
-	float x0, y0, x1, y1;
-};
-struct crossing {
-	float x;
-	int direction;
-};
 struct workspace {
-	struct edge edges[MAX_EDGES];
-	struct crossing crossings[MAX_EDGES];
-	unsigned count;
+	int width, height;
+	/* One cell per alpha byte plus two for right-edge spill per row. */
+	float cells[CACHE_BYTES + 2 * MAX_DIMENSION];
 };
 struct entry {
 	uint32_t codepoint, pixels64;
@@ -205,42 +196,83 @@ static const unsigned char *lookup(uint32_t cp)
 	return NULL;
 }
 
-static bool edge(struct workspace *work, float x0, float y0, float x1, float y1)
+/* Add an edge's exact coverage. The glyph's box is around every point, so only
+ * rounding can put one outside it. */
+static void edge(struct workspace *work, float x0, float y0, float x1, float y1)
 {
 	if (y0 == y1)
-		return true;
-	if (work->count == MAX_EDGES)
-		return false;
-	work->edges[work->count++] = (struct edge){ x0, y0, x1, y1 };
-	return true;
+		return;
+	float sign = 1, slope = (x1 - x0) / (y1 - y0);
+	if (y0 > y1) {
+		float x = x0, y = y0;
+		x0 = x1, y0 = y1, x1 = x, y1 = y;
+		sign = -1;
+	}
+	if (y0 < 0) {
+		x0 -= y0 * slope;
+		y0 = 0;
+	}
+	for (int row = (int)y0; row < work->height && row < y1; ++row) {
+		float *cells = work->cells + (size_t)row * (work->width + 2);
+		float bottom = y1 < row + 1 ? y1 : row + 1;
+		float dy = bottom - y0, next = x0 + dy * slope;
+		float a = x0 < next ? x0 : next, b = x0 < next ? next : x0;
+		a = a < 0 ? 0 : a > work->width ? work->width : a;
+		b = b < a ? a : b > work->width ? work->width : b;
+		float d = dy * sign, before = 0;
+		int first = (int)a, last = ceil_int(b);
+		if (last <= first + 1) {
+			float part = d * (first + 1 - (a + b) / 2);
+			cells[first] += part;
+			cells[first + 1] += d - part;
+		} else {
+			/* before: the area to the right of the edge, up to here. */
+			float per = 1 / (b - a), sum = 0;
+			for (int x = first; x < last; ++x) {
+				float l = x > a ? x : a,
+				      r = x + 1 < b ? x + 1 : b;
+				float h = (r - l) * per;
+				float area = sum + h * (x + 1 - (l + r) / 2);
+				cells[x] += d * (area - before);
+				before = area;
+				sum += h;
+			}
+			cells[last] += d * (1 - before);
+		}
+		x0 = next;
+		y0 = bottom;
+	}
 }
 
-static bool quadratic(struct workspace *work, float x0, float y0, float cx,
-		      float cy, float x1, float y1, unsigned depth)
+static void quadratic(struct workspace *work, float x0, float y0, float cx,
+		      float cy, float x1, float y1)
 {
-	/* Midpoint deviation <= 1/8 physical pixel, with an explicit depth bound. */
-	if (depth == 10 || (absolute(x0 - 2 * cx + x1) <= 0.5f &&
-			    absolute(y0 - 2 * cy + y1) <= 0.5f))
-		return edge(work, x0, y0, x1, y1);
-	float ax = (x0 + cx) / 2, ay = (y0 + cy) / 2;
-	float bx = (cx + x1) / 2, by = (cy + y1) / 2;
-	float mx = (ax + bx) / 2, my = (ay + by) / 2;
-	return quadratic(work, x0, y0, ax, ay, mx, my, depth + 1) &&
-	       quadratic(work, mx, my, bx, by, x1, y1, depth + 1);
+	/* Halving the step quarters the deviation: at most 1/16 pixel. */
+	float stray = absolute(x0 - 2 * cx + x1) + absolute(y0 - 2 * cy + y1);
+	int n = 1;
+	while (n < 64 && stray > 0.25f * n * n)
+		++n;
+	float x = x0, y = y0;
+	for (int i = 1; i <= n; ++i) {
+		float t = (float)i / n, s = 1 - t;
+		float nx = s * s * x0 + 2 * s * t * cx + t * t * x1;
+		float ny = s * s * y0 + 2 * s * t * cy + t * t * y1;
+		edge(work, x, y, nx, ny);
+		x = nx;
+		y = ny;
+	}
 }
 
-static bool flatten(struct workspace *work, const unsigned char *record,
+static void flatten(struct workspace *work, const unsigned char *record,
 		    float scale, int left, int top)
 {
 	const unsigned char *p =
 		font_data + u32(font_data + 24) + u32(record + 4);
 	float x = 0, y = 0, start_x = 0, start_y = 0;
-	work->count = 0;
 	for (unsigned i = 0; i < u16(record + 8); ++i) {
 		unsigned opcode = *p++;
 		if (opcode == 4) {
-			if (!edge(work, x, y, start_x, start_y))
-				return false;
+			edge(work, x, y, start_x, start_y);
 			x = start_x;
 			y = start_y;
 			continue;
@@ -251,92 +283,35 @@ static bool flatten(struct workspace *work, const unsigned char *record,
 			x = start_x = px;
 			y = start_y = py;
 		} else if (opcode == 2) {
-			if (!edge(work, x, y, px, py))
-				return false;
+			edge(work, x, y, px, py);
 			x = px;
 			y = py;
 		} else {
 			float end_x = s16(p) * scale - left,
 			      end_y = top - s16(p + 2) * scale;
 			p += 4;
-			if (!quadratic(work, x, y, px, py, end_x, end_y, 0))
-				return false;
+			quadratic(work, x, y, px, py, end_x, end_y);
 			x = end_x;
 			y = end_y;
 		}
 	}
-	return true;
 }
 
-static void span(uint8_t *row, int width, float x0, float x1)
+static void resolve(struct workspace *work, uint8_t *alpha)
 {
-	int begin = ceil_int(x0 * SAMPLES - 0.5f),
-	    end = ceil_int(x1 * SAMPLES - 0.5f);
-	if (begin < 0)
-		begin = 0;
-	if (end > width * SAMPLES)
-		end = width * SAMPLES;
-	while (begin < end) {
-		int pixel = begin / SAMPLES;
-		int next = (pixel + 1) * SAMPLES;
-		if (next > end)
-			next = end;
-		row[pixel] += (uint8_t)(next - begin);
-		begin = next;
-	}
-}
-
-static void rasterize(struct workspace *work, uint8_t *alpha, int width,
-		      int height)
-{
-	memset(alpha, 0, (size_t)width * height);
-	for (int row = 0; row < height; ++row) {
-		for (int sample = 0; sample < SAMPLES; ++sample) {
-			float y = row + (sample + 0.5f) / SAMPLES;
-			unsigned count = 0;
-			for (unsigned i = 0; i < work->count; ++i) {
-				struct edge e = work->edges[i];
-				/* Half-open intervals avoid counting contour vertices twice. */
-				if ((e.y0 <= y && y < e.y1) ||
-				    (e.y1 <= y && y < e.y0)) {
-					work->crossings[count++] =
-						(struct crossing){
-							e.x0 + (y - e.y0) *
-									(e.x1 -
-									 e.x0) /
-									(e.y1 -
-									 e.y0),
-							e.y1 > e.y0 ? 1 : -1,
-						};
-				}
-			}
-			/* In-place sort: small crossing lists, no libc sorting allocations. */
-			for (unsigned i = 1; i < count; ++i) {
-				struct crossing value = work->crossings[i];
-				unsigned at = i;
-				while (at &&
-				       work->crossings[at - 1].x > value.x) {
-					work->crossings[at] =
-						work->crossings[at - 1];
-					--at;
-				}
-				work->crossings[at] = value;
-			}
-			int winding = 0;
-			float start = 0;
-			for (unsigned i = 0; i < count; ++i) {
-				if (!winding)
-					start = work->crossings[i].x;
-				winding += work->crossings[i].direction;
-				if (!winding)
-					span(alpha + (size_t)row * width, width,
-					     start, work->crossings[i].x);
-			}
+	float *cells = work->cells;
+	for (int row = 0; row < work->height; ++row) {
+		float sum = 0;
+		for (int x = 0; x < work->width; ++x) {
+			sum += *cells;
+			*cells++ = 0;
+			float cover = absolute(sum);
+			*alpha++ =
+				(uint8_t)((cover < 1 ? cover : 1) * 255 + 0.5f);
 		}
+		cells[0] = cells[1] = 0;
+		cells += 2;
 	}
-	for (int i = 0; i < width * height; ++i)
-		alpha[i] = (uint8_t)((alpha[i] * 255u + SAMPLES * SAMPLES / 2) /
-				     (SAMPLES * SAMPLES));
 }
 
 const struct tiny_glyph *tiny_font_glyph(struct tiny_font *font, uint32_t cp)
@@ -376,9 +351,10 @@ const struct tiny_glyph *tiny_font_glyph(struct tiny_font *font, uint32_t cp)
 				return NULL;
 			font->workspace = p;
 		}
-		if (!flatten(font->workspace, record, scale, left, top))
-			return NULL;
-		rasterize(font->workspace, alpha, width, height);
+		font->workspace->width = width;
+		font->workspace->height = height;
+		flatten(font->workspace, record, scale, left, top);
+		resolve(font->workspace, alpha);
 	}
 	struct entry *entry = &font->entries[font->count++];
 	*entry = (struct entry){ cp,

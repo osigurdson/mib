@@ -3,8 +3,30 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+static void test_coverage(void)
+{
+	struct workspace *work = calloc(1, sizeof(*work));
+	assert(work);
+	work->width = 2;
+	work->height = 1;
+	/* A diagonal and the right boundary enclose 1/4 and 3/4 pixel. */
+	edge(work, 0, 0, 2, 1);
+	edge(work, 2, 1, 2, 0);
+	uint8_t alpha[4];
+	resolve(work, alpha);
+	assert(alpha[0] == 64 && alpha[1] == 191);
+
+	/* Reuse both spill cells as visible pixels in a wider glyph. */
+	work->width = 4;
+	resolve(work, alpha);
+	for (int i = 0; i < 4; ++i)
+		assert(alpha[i] == 0);
+	free(work);
+}
+
 int main(void)
 {
+	test_coverage();
 	assert(valid_font(font_data, sizeof(font_data)));
 	for (size_t length = 0; length < sizeof(font_data); ++length)
 		assert(!valid_font(font_data, length));

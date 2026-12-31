@@ -71,20 +71,18 @@ resizes a previously rasterized bitmap. Monospace advance rounds to the nearest
 physical pixel for every cell; baseline and line height come from the vertical
 metrics. This preserves the editor's integer-cell layout and `paint` API.
 
-Quadratics are subdivided until midpoint deviation is at most 1/8 physical
-pixel, with depth capped at 10. Nonhorizontal edges are intersected against
-8 subpixel scanlines per pixel row. Sorted crossings use nonzero winding and
-half-open edge intervals, then 8 horizontal samples per pixel produce coverage.
-The bitmap stores 8-bit alpha with 65 possible coverage levels. There is no
-hinting or LCD/subpixel rendering; 12–14 px text may be softer than FreeType's
-hinted output. All glyphs share the same pixel-grid origin and baseline.
+Quadratics are split into up to 64 segments targeting a maximum midpoint
+deviation of 1/16 physical pixel. Each segment contributes signed area to
+the pixels it crosses. A running sum along each row gives coverage, which
+is rounded to 8-bit alpha. There is no hinting or LCD/subpixel rendering.
+All glyphs share the same pixel-grid origin and baseline.
 
 Allocations are bounded and independent of document length:
 
 - A 48 KiB alpha arena and 64 metadata entries; a full arena or table flushes
   the cache, without growing it. Only the current physical size is cached.
-- A temporary workspace of 2048 edges and 2048 crossings, about 48 KiB, allocated
-  as dedicated pages on the first cache miss and released after the frame
+- A temporary workspace of about 194 KiB for coverage cells, allocated
+  as dedicated pages on the first nonempty cache miss and released after the frame
   (`mmap`/`munmap` on Linux, `VirtualAlloc`/`VirtualFree` on Windows).
 - At most 256×256 bitmap dimensions, additionally limited by the alpha arena.
   Every bundled glyph is tested through the maximum supported pixel size.
