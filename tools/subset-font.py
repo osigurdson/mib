@@ -1,4 +1,4 @@
-"""Extract one static, monospace TTF/OTF into TVF1 (no runtime font libraries)."""
+"""Extract one static, monospace TTF/OTF into TVF3 (no runtime font libraries)."""
 import argparse
 import hashlib
 import json
@@ -25,74 +25,113 @@ CODEPOINTS = sorted(set(range(0x20, 0x7F)) | {
     0xE0B0, 0xE0B2, 0xF00C, 0xF040, 0xF071, 0xF07B, 0xF0C7, 0xF111, 0xF15B, 0xFFFD,
 })
 
+MAX_COMMANDS = 1024
+MAX_CONTOURS = 64
+
+
+def varint(value):
+    out = bytearray()
+    while value > 127:
+        out.append(value & 127 | 128)
+        value >>= 7
+    out.append(value)
+    return out
+
+
+def signed(*values):
+    return b"".join(varint(2 * n if n >= 0 else -2 * n - 1) for n in values)
+
+
 class OutlinePen(BasePen):
     """BasePen resolves components and implied TrueType on-curve points."""
+
     def __init__(self, glyphs):
         super().__init__(glyphs)
-        self.data = bytearray()
-        self.count = 0
-        self.points = []
+        self.contours = []  # each its first point, commands and points
 
-    def emit(self, opcode, *points):
-        self.data.append(opcode)
-        self.count += 1
-        for x, y in points:
-            x, y = round(x), round(y)
-            if not (-32768 <= x <= 32767 and -32768 <= y <= 32767):
-                raise ValueError("Outline coordinate exceeds int16")
-            self.data.extend(struct.pack("<hh", x, y))
-            self.points.append((x, y))
+    def emit(self, command, *points):
+        _, commands, packed = self.contours[-1]
+        commands.append(command)
+        for point in points:
+            point = self.rounded(point)
+            packed += signed(point[0] - self.at[0], point[1] - self.at[1])
+            self.at = point
 
-    def _moveTo(self, p): self.emit(1, p)
-    def _lineTo(self, p): self.emit(2, p)
-    def _qCurveToOne(self, control, end): self.emit(3, control, end)
-    def _curveToOne(self, *points): raise ValueError("Cubic conversion was not applied")
-    def _closePath(self): self.emit(4)
-    def _endPath(self): raise ValueError("Open contours are not supported")
+    def rounded(self, point):
+        point = tuple(map(round, point))
+        if any(not -32768 <= n <= 32767 for n in point):
+            raise SystemExit("an outline goes past 16 bits")
+        return point
+
+    def _moveTo(self, p):
+        self.at = self.rounded(p)
+        self.contours.append((self.at, [], bytearray()))
+
+    def _lineTo(self, p): self.emit(0, p)
+    def _qCurveToOne(self, control, end): self.emit(1, control, end)
+    def _curveToOne(self, *points): raise SystemExit("a cubic curve wasn't converted")
+    def _closePath(self): pass
+    def _endPath(self): raise SystemExit("open contours aren't supported")
+
+
+contours, places = bytearray(), {}
+
+
+def place(commands, points):
+    """Where a contour is among the contours, adding it if it is new."""
+    packed = bytearray((len(commands) + 7) // 8)
+    for i, command in enumerate(commands):
+        packed[i // 8] |= command << i % 8
+    data = bytes(varint(len(commands)) + packed + points)
+    if data not in places:
+        places[data] = len(contours)
+        contours.extend(data)
+    return places[data]
+
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("source", type=Path)
 parser.add_argument("output", type=Path)
 args = parser.parse_args()
-font = TTFont(args.source, recalcBBoxes=False, recalcTimestamp=False)
+source, output = args.source, args.output
+font = TTFont(source, recalcBBoxes=False, recalcTimestamp=False)
 if "fvar" in font:
-    raise SystemExit("Variable fonts are unsupported; supply a static instance")
-glyphs = font.getGlyphSet()
-cmap = font.getBestCmap()
-units = font["head"].unitsPerEm
+    raise SystemExit("variable fonts aren't supported; use a static one")
+glyphs, cmap = font.getGlyphSet(), font.getBestCmap()
 advance = font["hmtx"][cmap[ord("M")]][0]
-records, commands = bytearray(), bytearray()
-manifest = []
-for cp in CODEPOINTS:
-    if cp not in cmap:
-        raise SystemExit(f"Required codepoint U+{cp:04X} is missing")
-    name = cmap[cp]
+records, outlines, manifest = bytearray(), bytearray(), []
+for character in CODEPOINTS:
+    if character not in cmap:
+        raise SystemExit(f"{source} has no U+{character:04X}")
+    name = cmap[character]
     if font["hmtx"][name][0] != advance:
-        raise SystemExit(f"U+{cp:04X} is not a single monospace cell")
-    pen = OutlinePen(glyphs)
-    # CFF cubic outlines become quadratics once, with <= 0.5 design-unit error.
-    # TrueType quadratics pass through without re-approximation.
-    recording = DecomposingRecordingPen(glyphs)
+        raise SystemExit(f"U+{character:04X} isn't as wide as the others")
+    # TrueType curves pass through unchanged. OTF's are converted, to within half a unit.
+    recording, pen = DecomposingRecordingPen(glyphs), OutlinePen(glyphs)
     glyphs[name].draw(recording)
     recording.replay(Cu2QuPen(pen, max_err=0.5, all_quadratic=True))
-    if pen.count > 1024:
-        raise SystemExit(f"U+{cp:04X} exceeds the 1024-command runtime bound")
-    xs = [p[0] for p in pen.points] or [0]
-    ys = [p[1] for p in pen.points] or [0]
-    bounds = (min(xs), min(ys), max(xs), max(ys))
-    records.extend(struct.pack("<IIHHhhhh", cp, len(commands), pen.count, 0, *bounds))
-    commands.extend(pen.data)
-    manifest.append({"codepoint": f"U+{cp:04X}", "source_glyph": name, "commands": pen.count})
-header = struct.pack("<4sHHhhhhHHIII", b"TVF1", units, advance,
-                     font["hhea"].ascent, font["hhea"].descent, font["hhea"].lineGap, 0,
-                     len(CODEPOINTS), 20, 32, 32 + len(records), 32 + len(records) + len(commands))
-args.output.write_bytes(header + records + commands)
-args.output.with_suffix(".json").write_text(json.dumps({
-    "family": "Mib Mono Subset",  # Renamed derivative; retain the upstream OFL.
+    if len(pen.contours) > MAX_CONTOURS or \
+            any(len(commands) > MAX_COMMANDS for _, commands, _ in pen.contours):
+        raise SystemExit(f"U+{character:04X} is too complex")
+    records += struct.pack("<HH", character, len(outlines))
+    outlines += varint(len(pen.contours))
+    for start, commands, points in pen.contours:
+        outlines += struct.pack("<H", place(commands, points)) + signed(*start)
+    manifest.append({"codepoint": f"U+{character:04X}", "source_glyph": name,
+                     "commands": sum(len(c) + 2 for _, c, _ in pen.contours)})
+start = 24 + len(records) + len(outlines)
+size = start + len(contours)
+line = font["hhea"]
+header = struct.pack("<4sHHhhhHII", b"TVF3", font["head"].unitsPerEm, advance, line.ascent,
+                     line.descent, line.lineGap, len(CODEPOINTS), size, start)
+output.write_bytes(header + records + outlines + contours)
+output.with_suffix(".json").write_text(json.dumps({
+    "family": "Mib Mono Subset",  # a changed font needs its own name; the OFL still applies
     "source_family": font["name"].getDebugName(1),
     "source_version": font["name"].getDebugName(5),
-    "source_sha256": hashlib.sha256(args.source.read_bytes()).hexdigest(),
-    "units_per_em": units, "advance": advance,
+    "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+    "units_per_em": font["head"].unitsPerEm,
+    "advance": advance,
     "glyphs": manifest,
 }, indent=2) + "\n")
-print(f"{args.output}: {len(CODEPOINTS)} glyphs, {len(header + records + commands)} bytes")
+print(f"{output}: {len(CODEPOINTS)} characters, {size} bytes")

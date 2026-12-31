@@ -1,6 +1,6 @@
-# mib font format (TVF1)
+# mib font format (TVF3)
 
-TVF1 is a deliberately restricted, little-endian outline subset. The 92,886-byte
+TVF3 is a deliberately restricted, little-endian outline subset. The 29,227-byte
 bundled file contains 529 glyphs from one static JetBrains Mono Nerd Font Mono
 Regular TTF: ASCII, the Latin, Greek and Cyrillic letters of European languages,
 punctuation, and a few symbols and icons. It is embedded as read-only bytes in `mib`; the runtime never
@@ -19,7 +19,7 @@ variation, or original font tables survive the conversion.
 
 `make subset-font` regenerates the binary and its JSON manifest from the bundled
 TTF; this requires the build-time-only Python `fonttools` package. Normal builds
-use the checked-in TVF1 file and only Python's standard library to embed it.
+use the checked-in TVF3 file and only Python's standard library to embed it.
 There are no downloads or font-library build steps.
 
 The manifest records the source family/version, SHA-256, units per em, advance,
@@ -29,38 +29,40 @@ it is not linked into or needed by the executable.
 
 ## Binary layout
 
-All offsets are byte offsets; all integers are little-endian. There is no
-compression, pointer serialization, implicit padding, or runtime relocation.
+Offsets count bytes. Fixed-width integers are little-endian.
 
 | Header offset | Type | Meaning |
 | --- | --- | --- |
-| 0 | 4 bytes | `TVF1` signature/version |
+| 0 | 4 bytes | `TVF3` signature/version |
 | 4 | u16 | Units per em (1000) |
 | 6 | u16 | Monospace advance (600) |
 | 8, 10, 12 | three i16 | Ascender, descender, line gap (1020, -300, 0) |
-| 14 | u16 | Reserved, zero |
-| 16 | u16 | Glyph count |
-| 18 | u16 | Glyph-record size, 20 |
-| 20 | u32 | Record-table offset, 32 |
-| 24 | u32 | Command-stream offset |
-| 28 | u32 | Total byte length |
+| 14 | u16 | Glyph count |
+| 16 | u32 | Total byte length |
+| 20 | u32 | Absolute offset of the shared contour data |
 
-Records are sorted by Unicode codepoint. Each 20-byte record contains a u32
-codepoint, u32 command offset relative to the command stream, u16 command count,
-u16 reserved zero, and four i16 control bounds: xmin, ymin, xmax, ymax.
+The records start at byte 24. Each holds a u16 Unicode code point and a u16
+outline offset relative to the end of the record table. Code points are
+strictly increasing, from U+0001 through U+FFFF, excluding surrogates.
 
-Commands have a one-byte opcode followed by signed i16 coordinates:
+Outlines follow the records in order. Each begins with a variable-length
+contour count (at most 64). Each placement gives a u16 offset relative to
+the shared contour data and a signed starting point (x, y). This lets
+letters share a base shape or accent at different positions.
 
-| Opcode | Coordinates | Meaning |
-| --- | --- | --- |
-| 1 | x, y | Start contour |
-| 2 | x, y | Line endpoint |
-| 3 | cx, cy, x, y | Quadratic control point and endpoint |
-| 4 | none | Close contour |
+Each shared contour starts with a variable-length command count (at most
+1,024), then one bit per command, low bit first, padded to a whole byte.
+A zero bit means a line endpoint. A one bit means a quadratic control point
+and endpoint. Points follow the bit array as signed (x, y) deltas from the
+preceding point, including control points. The contour closes automatically.
 
-Font opening validates table sizes, sorted mappings, all commands/coordinates,
-contour closure, and bounds. The embedded reader has no TrueType/CFF parser,
-bytecode interpreter, component resolver, or shaping engine.
+Counts and coordinates use up to three bytes, seven bits per byte, least
+significant group first. The high bit signals another byte. Signed values
+use zigzag encoding, mapping 0, −1, 1, −2 to 0, 1, 2, 3.
+
+Opening the font checks table boundaries, sorted mappings, placements,
+commands and the signed 16-bit range of decoded coordinates. The renderer
+computes bounds from endpoints and control points on each cache miss.
 
 ## Runtime rasterization and bounds
 

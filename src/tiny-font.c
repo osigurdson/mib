@@ -8,8 +8,10 @@
 #define CACHE_SLOTS 64
 #define CACHE_BYTES (48 * 1024)
 #define MAX_DIMENSION 256
-#define RECORD_BYTES 20
-#define HEADER_BYTES 32
+#define MAX_COMMANDS 1024
+#define MAX_CONTOURS 64
+#define RECORD_BYTES 4
+#define HEADER_BYTES 24
 
 struct workspace {
 	int width, height;
@@ -56,71 +58,134 @@ static float absolute(float value)
 	return value < 0 ? -value : value;
 }
 
-/* TVF1 is generated data, but check every table/command before trusting it. */
+enum command { MOVE, LINE, CURVE, CLOSE, DONE, BAD };
+
+/* Reads an outline, one command at a time. Its contours are shared: an accent is
+ * stored once, and each letter that has it says where it starts. */
+struct outline {
+	const unsigned char *places, *contours, *commands, *points, *end;
+	unsigned left, at, count;
+	bool open;
+	int x, y; /* the last point */
+	int control_x, control_y; /* of a CURVE */
+};
+
+static bool varint(const unsigned char **p, const unsigned char *end,
+		   uint32_t *value)
+{
+	*value = 0;
+	for (int shift = 0; shift < 21; shift += 7) {
+		if (*p == end)
+			return false;
+		unsigned byte = *(*p)++;
+		*value |= (uint32_t)(byte & 127) << shift;
+		if (byte < 128)
+			return true;
+	}
+	return false;
+}
+
+static bool open_outline(struct outline *o, const unsigned char *data,
+			 size_t size, size_t at)
+{
+	uint32_t left;
+	*o = (struct outline){ .places = data + at,
+			       .contours = data + u32(data + 20),
+			       .end = data + size };
+	if (!varint(&o->places, o->contours, &left) || left > MAX_CONTOURS)
+		return false;
+	o->left = left;
+	return true;
+}
+
+static bool next_point(struct outline *o, const unsigned char **p,
+		       const unsigned char *end)
+{
+	uint32_t x, y;
+	if (!varint(p, end, &x) || !varint(p, end, &y))
+		return false;
+	o->x += x & 1 ? -(int)(x >> 1) - 1 : (int)(x >> 1);
+	o->y += y & 1 ? -(int)(y >> 1) - 1 : (int)(y >> 1);
+	return o->x >= -32768 && o->x <= 32767 && o->y >= -32768 &&
+	       o->y <= 32767;
+}
+
+static bool next_contour(struct outline *o)
+{
+	uint32_t count;
+	if (o->contours - o->places < 2)
+		return false;
+	size_t at = u16(o->places);
+	o->places += 2;
+	o->x = o->y = 0;
+	if (!next_point(o, &o->places, o->contours) ||
+	    at >= (size_t)(o->end - o->contours))
+		return false;
+	const unsigned char *p = o->contours + at;
+	if (!varint(&p, o->end, &count) || count > MAX_COMMANDS ||
+	    (count + 7) / 8 > (size_t)(o->end - p))
+		return false;
+	o->commands = p;
+	o->points = p + (count + 7) / 8;
+	o->at = 0;
+	o->count = count;
+	return true;
+}
+
+static enum command next_command(struct outline *o)
+{
+	if (!o->open) {
+		if (!o->left)
+			return DONE;
+		o->left--;
+		o->open = true;
+		return next_contour(o) ? MOVE : BAD;
+	}
+	if (o->at == o->count) {
+		o->open = false;
+		return CLOSE;
+	}
+	bool curve = o->commands[o->at / 8] >> o->at % 8 & 1;
+	o->at++;
+	if (!next_point(o, &o->points, o->end))
+		return BAD;
+	if (!curve)
+		return LINE;
+	o->control_x = o->x;
+	o->control_y = o->y;
+	return next_point(o, &o->points, o->end) ? CURVE : BAD;
+}
+
+/* The font is generated, but check every record and outline before trusting it. */
 static bool valid_font(const unsigned char *data, size_t size)
 {
-	if (size < HEADER_BYTES || memcmp(data, "TVF1", 4) || !u16(data + 4) ||
-	    !u16(data + 6) || u16(data + 14) ||
-	    s16(data + 8) <= s16(data + 10) || !u16(data + 16) ||
-	    u16(data + 16) > 1024 || u16(data + 18) != RECORD_BYTES ||
-	    u32(data + 20) != HEADER_BYTES || u32(data + 28) != size)
+	if (size < HEADER_BYTES || memcmp(data, "TVF3", 4) || !u16(data + 4) ||
+	    !u16(data + 6) || s16(data + 8) <= s16(data + 10) ||
+	    !u16(data + 14) || u32(data + 16) != size || u32(data + 20) > size)
 		return false;
-	unsigned count = u16(data + 16);
-	size_t commands = HEADER_BYTES + (size_t)count * RECORD_BYTES;
-	if (commands > size || u32(data + 24) != commands)
+	unsigned count = u16(data + 14);
+	size_t outlines = HEADER_BYTES + (size_t)count * RECORD_BYTES;
+	if (outlines > u32(data + 20))
 		return false;
+	size_t at = outlines;
 	uint32_t previous = 0;
 	for (unsigned i = 0; i < count; ++i) {
 		const unsigned char *record =
 			data + HEADER_BYTES + i * RECORD_BYTES;
-		uint32_t cp = u32(record), offset = u32(record + 4);
-		unsigned n = u16(record + 8);
-		if (cp <= previous || cp > 0x10ffff ||
-		    (cp >= 0xd800 && cp <= 0xdfff) || n > 1024 ||
-		    u16(record + 10) || (!i && offset) ||
-		    offset > size - commands ||
-		    s16(record + 12) > s16(record + 16) ||
-		    s16(record + 14) > s16(record + 18))
+		uint32_t cp = u16(record);
+		struct outline o;
+		/* One follows another, with nothing between them. */
+		if (cp <= previous || (cp >= 0xd800 && cp <= 0xdfff) ||
+		    u16(record + 2) != at - outlines ||
+		    !open_outline(&o, data, size, at))
 			return false;
 		previous = cp;
-		size_t at = commands + offset;
-		bool open = false;
-		for (unsigned j = 0; j < n; ++j) {
-			if (at >= size)
+		for (enum command c; (c = next_command(&o)) != DONE;)
+			if (c == BAD)
 				return false;
-			unsigned opcode = data[at++], bytes = opcode == 3 ? 8 :
-							      opcode == 4 ? 0 :
-									    4;
-			if (opcode < 1 || opcode > 4 || bytes > size - at)
-				return false;
-			if (opcode == 1) {
-				if (open)
-					return false;
-				open = true;
-			} else {
-				if (!open)
-					return false;
-				if (opcode == 4)
-					open = false;
-			}
-			for (unsigned k = 0; k < bytes; k += 4) {
-				int x = s16(data + at + k),
-				    y = s16(data + at + k + 2);
-				if (x < s16(record + 12) ||
-				    x > s16(record + 16) ||
-				    y < s16(record + 14) ||
-				    y > s16(record + 18))
-					return false;
-			}
-			at += bytes;
-		}
-		if (open ||
-		    (i + 1 < count &&
-		     at != commands + u32(record + RECORD_BYTES + 4)) ||
-		    (i + 1 == count && at != size))
-			return false;
+		at = (size_t)(o.places - data);
 	}
-	return true;
+	return at == u32(data + 20);
 }
 
 struct tiny_font *tiny_font_open(void)
@@ -180,12 +245,12 @@ struct tiny_font_metrics tiny_font_metrics(const struct tiny_font *font)
 
 static const unsigned char *lookup(uint32_t cp)
 {
-	unsigned low = 0, high = u16(font_data + 16);
+	unsigned low = 0, high = u16(font_data + 14);
 	while (low < high) {
 		unsigned middle = low + (high - low) / 2;
 		const unsigned char *record =
 			font_data + HEADER_BYTES + middle * RECORD_BYTES;
-		uint32_t value = u32(record);
+		uint32_t value = u16(record);
 		if (cp == value)
 			return record;
 		if (cp < value)
@@ -263,37 +328,52 @@ static void quadratic(struct workspace *work, float x0, float y0, float cx,
 	}
 }
 
-static void flatten(struct workspace *work, const unsigned char *record,
-		    float scale, int left, int top)
+struct box {
+	int left, bottom, right, top;
+};
+
+static void include(struct box *b, int x, int y)
 {
-	const unsigned char *p =
-		font_data + u32(font_data + 24) + u32(record + 4);
+	b->left = x < b->left ? x : b->left;
+	b->right = x > b->right ? x : b->right;
+	b->bottom = y < b->bottom ? y : b->bottom;
+	b->top = y > b->top ? y : b->top;
+}
+
+/* Around every point, so also around the curves. */
+static struct box bounds_of(struct outline o)
+{
+	struct box b = { 32767, 32767, -32768, -32768 };
+	for (enum command c; (c = next_command(&o)) != DONE;) {
+		if (c == CURVE)
+			include(&b, o.control_x, o.control_y);
+		if (c != CLOSE)
+			include(&b, o.x, o.y);
+	}
+	return b.left <= b.right ? b : (struct box){ 0 };
+}
+
+static void flatten(struct outline o, struct workspace *work, float scale,
+		    int left, int top)
+{
 	float x = 0, y = 0, start_x = 0, start_y = 0;
-	for (unsigned i = 0; i < u16(record + 8); ++i) {
-		unsigned opcode = *p++;
-		if (opcode == 4) {
-			edge(work, x, y, start_x, start_y);
-			x = start_x;
-			y = start_y;
-			continue;
+	for (enum command c; (c = next_command(&o)) != DONE;) {
+		float px = start_x, py = start_y;
+		if (c != CLOSE) {
+			px = o.x * scale - left;
+			py = top - o.y * scale;
 		}
-		float px = s16(p) * scale - left, py = top - s16(p + 2) * scale;
-		p += 4;
-		if (opcode == 1) {
-			x = start_x = px;
-			y = start_y = py;
-		} else if (opcode == 2) {
-			edge(work, x, y, px, py);
-			x = px;
-			y = py;
+		if (c == MOVE) {
+			start_x = px;
+			start_y = py;
+		} else if (c == CURVE) {
+			quadratic(work, x, y, o.control_x * scale - left,
+				  top - o.control_y * scale, px, py);
 		} else {
-			float end_x = s16(p) * scale - left,
-			      end_y = top - s16(p + 2) * scale;
-			p += 4;
-			quadratic(work, x, y, px, py, end_x, end_y);
-			x = end_x;
-			y = end_y;
+			edge(work, x, y, px, py);
 		}
+		x = px;
+		y = py;
 	}
 }
 
@@ -323,16 +403,22 @@ const struct tiny_glyph *tiny_font_glyph(struct tiny_font *font, uint32_t cp)
 		record = lookup(0xfffd);
 	if (!record)
 		return NULL;
-	cp = u32(record);
+	cp = u16(record);
 	for (unsigned i = 0; i < font->count; ++i)
 		if (font->entries[i].codepoint == cp &&
 		    font->entries[i].pixels64 == font->pixels64)
 			return &font->entries[i].glyph;
 	float scale = (float)font->pixels64 / (64 * u16(font_data + 4));
-	int left = floor_int(s16(record + 12) * scale),
-	    top = ceil_int(s16(record + 18) * scale);
-	int width = ceil_int(s16(record + 16) * scale) - left;
-	int height = top - floor_int(s16(record + 14) * scale);
+	size_t outlines =
+		HEADER_BYTES + (size_t)u16(font_data + 14) * RECORD_BYTES;
+	struct outline outline;
+	if (!open_outline(&outline, font_data, sizeof(font_data),
+			  outlines + u16(record + 2)))
+		return NULL;
+	struct box box = bounds_of(outline);
+	int left = floor_int(box.left * scale), top = ceil_int(box.top * scale);
+	int width = ceil_int(box.right * scale) - left;
+	int height = top - floor_int(box.bottom * scale);
 	if (width < 0 || height < 0 || width > MAX_DIMENSION ||
 	    height > MAX_DIMENSION)
 		return NULL;
@@ -353,7 +439,7 @@ const struct tiny_glyph *tiny_font_glyph(struct tiny_font *font, uint32_t cp)
 		}
 		font->workspace->width = width;
 		font->workspace->height = height;
-		flatten(font->workspace, record, scale, left, top);
+		flatten(outline, font->workspace, scale, left, top);
 		resolve(font->workspace, alpha);
 	}
 	struct entry *entry = &font->entries[font->count++];

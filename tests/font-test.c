@@ -32,7 +32,7 @@ int main(void)
 		assert(!valid_font(font_data, length));
 	unsigned char *broken = malloc(sizeof(font_data));
 	assert(broken);
-	const unsigned offsets[] = { 0, 16, 18, 20, 24, 28 };
+	const unsigned offsets[] = { 0, 14, 16, 20, HEADER_BYTES + 2 };
 	for (unsigned i = 0; i < sizeof(offsets) / sizeof(offsets[0]); ++i) {
 		memcpy(broken, font_data, sizeof(font_data));
 		broken[offsets[i]] ^= 0xff;
@@ -42,7 +42,13 @@ int main(void)
 	broken[4] = broken[5] = 0;
 	assert(!valid_font(broken, sizeof(font_data)));
 	memcpy(broken, font_data, sizeof(font_data));
-	broken[u32(font_data + 24)] = 99;
+	size_t outlines = HEADER_BYTES + u16(font_data + 14) * RECORD_BYTES;
+	broken[outlines] = MAX_CONTOURS + 1;
+	assert(!valid_font(broken, sizeof(font_data)));
+	memcpy(broken, font_data, sizeof(font_data));
+	size_t contours = u32(font_data + 20);
+	/* Reject an unterminated command count in the first shared contour. */
+	memset(broken + contours, 0x80, 3);
 	assert(!valid_font(broken, sizeof(font_data)));
 	free(broken);
 
@@ -68,8 +74,8 @@ int main(void)
 				   36 * 64, 128 * 64 };
 	for (unsigned s = 0; s < sizeof(sizes) / sizeof(sizes[0]); ++s) {
 		assert(tiny_font_set_size(font, sizes[s]));
-		for (unsigned i = 0; i < u16(font_data + 16); ++i) {
-			uint32_t cp = u32(font_data + HEADER_BYTES +
+		for (unsigned i = 0; i < u16(font_data + 14); ++i) {
+			uint32_t cp = u16(font_data + HEADER_BYTES +
 					  i * RECORD_BYTES);
 			const struct tiny_glyph *glyph =
 				tiny_font_glyph(font, cp);
@@ -102,5 +108,5 @@ int main(void)
 	assert(metrics.advance == 16 && metrics.ascender > 0 &&
 	       metrics.descender < 0);
 	tiny_font_close(font);
-	puts("TVF1 validation, all subset glyphs/sizes, cache bounds, winding, and antialiasing passed");
+	puts("TVF3 validation, all subset glyphs/sizes, cache bounds, winding, and antialiasing passed");
 }
